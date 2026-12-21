@@ -1,0 +1,19 @@
+configuration:
+  default_voice:
+    name: Default voice
+    description: >-
+      Default speaker voice when not specified by the client (mio / yamato).
+  speed:
+    name: Speech speed
+    description: >-
+      Speech rate multiplier (0.5 to 2.0, default 1.0). Values around 1.05-1.15 give a brisk response.
+  threads:
+    name: CPU threads
+    description: >-
+      Number of CPU threads for speech synthesis.
+  debug:
+    name: Debug logging
+    description: >-
+      Enable verbose debug logging.
+network:
+  10200/tcp: Wyoming Protocol (leave blank for automatic Supervisor discovery)

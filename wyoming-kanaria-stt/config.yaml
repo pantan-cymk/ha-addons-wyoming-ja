@@ -1,0 +1,62 @@
+name: "Wyoming Kanaria STT"
+version: "0.3.0"
+slug: "wyoming_kanaria_stt"
+description: "CPUで高速に動く日本語音声認識 (Parakeet-Inc/kanaria v1.0) のWyomingサーバー"
+url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-kanaria-stt"
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+discovery:
+  - wyoming
+backup_exclude:
+  - "onnx"
+  - ".cache"
+ports:
+  10300/tcp: null
+ports_description:
+  10300/tcp: "Wyoming Protocol (通常は空欄のままで自動検出されます)"
+map:
+  - share:rw
+options:
+  backend: "sherpa"
+  encoder: "q8"
+  search: "beam"
+  threads: 2
+  trim_silence: true
+  hotwords_score: 2.0
+  normalize_text: true
+  strip_leading_fillers: true
+  leading_fillers:
+    - "えっと"
+    - "えーっと"
+    - "えーと"
+    - "えー"
+    - "あのー"
+    - "あのう"
+    - "うーん"
+    - "うーんと"
+    - "んー"
+    - "おっ"
+    - "あっ"
+    - "お、"
+    - "あ、"
+    - "え、"
+    - "あの、"
+  replacements: []
+  debug: false
+schema:
+  backend: "list(sherpa|official)"
+  encoder: "list(q8|fp32)"
+  search: "list(greedy|beam)"
+  threads: "int(1,16)"
+  trim_silence: bool
+  hotwords_score: "float(0.5,5.0)"
+  normalize_text: bool
+  strip_leading_fillers: bool
+  leading_fillers:
+    - str
+  replacements:
+    - str
+  debug: bool

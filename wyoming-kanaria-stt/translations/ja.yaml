@@ -1,0 +1,47 @@
+configuration:
+  backend:
+    name: 推論バックエンド
+    description: >-
+      sherpa（C++高速推論・ホットワード対応・推奨）または official（Parakeet公式Pythonサンプル）を選択します。
+  encoder:
+    name: エンコーダ精度
+    description: >-
+      q8（量子化・CPU推奨）または fp32（非量子化）を選択します。
+  search:
+    name: デコード方式
+    description: >-
+      beam（高精度・ホットワード対応）または greedy（貪欲法）を選択します。
+  threads:
+    name: CPU スレッド数
+    description: >-
+      推論に割り当てるスレッド数。Raspberry Pi 4 などでは 2 程度が安定して高速です。
+  trim_silence:
+    name: 前後の無音トリム
+    description: >-
+      発話前後の余分な無音をカットしてから推論し、応答時間を短縮します。
+  hotwords_score:
+    name: ホットワード加点スコア
+    description: >-
+      /share/kanaria-stt/hotwords.txt で個別スコアを省略した語句に適用される既定スコア（backend=sherpa, search=beam 時のみ有効）。
+  normalize_text:
+    name: テキスト正規化（第1層）
+    description: >-
+      全角英数字の半角化（NFKC）と、句読点・記号・日本語周辺スペースの除去を行います。
+  strip_leading_fillers:
+    name: 語頭フィラー除去（第2層）
+    description: >-
+      発話の先頭にある言い淀み（leading_fillers に登録された語句）を取り除きます。
+  leading_fillers:
+    name: 語頭フィラー一覧
+    description: >-
+      除去対象とする語頭フィラーのリスト。末尾に「、」を付けた項目や1文字の項目は、直後に読点やスペースがある場合のみ除去されます（増減はYAML編集から行います）。
+  replacements:
+    name: 置換ルール（第3層）
+    description: >-
+      「変換前 => 変換後」形式で誤認識を補正します。先頭に「re:」を付けると正規表現も使えます（/share/kanaria-stt/replace.tsv との併用可）。
+  debug:
+    name: デバッグログ
+    description: >-
+      詳細なデバッグログを出力します。
+network:
+  10300/tcp: Wyoming Protocol（通常は空欄のままで自動検出されます）

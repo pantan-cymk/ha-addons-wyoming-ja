@@ -1,0 +1,5 @@
+# Wyoming Kanaria STT (Home Assistant Add-on)
+
+[Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 を `sherpa-onnx` で動かす、CPU 向けの超軽量・高速な日本語 Wyoming STT アドオンです。
+
+詳細な設定手順やオプションの説明は [DOCS.md](./DOCS.md) を参照してください。

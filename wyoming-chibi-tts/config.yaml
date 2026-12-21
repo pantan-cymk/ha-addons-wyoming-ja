@@ -1,0 +1,32 @@
+name: "Wyoming Chibi TTS"
+version: "0.2.0"
+slug: "wyoming_chibi_tts"
+description: "超軽量な日本語TTS (simulacra-inc/chibi-tts + chibi-yomi) のWyomingサーバー"
+url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-chibi-tts"
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+discovery:
+  - wyoming
+backup_exclude:
+  - "chibi-tts"
+  - "chibi-yomi"
+  - ".cache"
+ports:
+  10200/tcp: null
+ports_description:
+  10200/tcp: "Wyoming Protocol (通常は空欄のままで自動検出されます)"
+map:
+  - share:rw
+options:
+  default_voice: "mio"
+  speed: 1.0
+  threads: 2
+  debug: false
+schema:
+  default_voice: "list(mio|yamato)"
+  speed: "float(0.5,2.0)"
+  threads: "int(1,16)"
+  debug: bool

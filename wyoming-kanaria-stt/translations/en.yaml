@@ -1,0 +1,47 @@
+configuration:
+  backend:
+    name: Inference backend
+    description: >-
+      Choose 'sherpa' (fast C++ sherpa-onnx with hotwords, recommended) or 'official' (Parakeet official Python wrapper).
+  encoder:
+    name: Encoder precision
+    description: >-
+      Choose 'q8' (quantized, recommended for CPU) or 'fp32'.
+  search:
+    name: Decoding method
+    description: >-
+      Choose 'beam' (modified_beam_search, supports hotwords) or 'greedy'.
+  threads:
+    name: CPU threads
+    description: >-
+      Number of CPU threads for inference. On 4-core boards like Raspberry Pi 4, 2 threads often avoids contention.
+  trim_silence:
+    name: Trim leading/trailing silence
+    description: >-
+      Trim silence before/after speech and apply short fade/padding to reduce encoder latency.
+  hotwords_score:
+    name: Hotwords boost score
+    description: >-
+      Default boost score for entries in /share/kanaria-stt/hotwords.txt (requires backend=sherpa and search=beam).
+  normalize_text:
+    name: Normalize text (Layer 1)
+    description: >-
+      Apply Unicode NFKC normalization and strip Japanese punctuation/symbols and redundant whitespace.
+  strip_leading_fillers:
+    name: Strip leading fillers (Layer 2)
+    description: >-
+      Remove leading hesitation words listed in leading_fillers.
+  leading_fillers:
+    name: Leading fillers list
+    description: >-
+      List of leading fillers to strip. Single-character entries or entries ending with a comma only match when followed by a pause/space.
+  replacements:
+    name: Replacement rules (Layer 3)
+    description: >-
+      Post-STT text replacement rules in 'src => dst' format (prefix with 're:' for regex). Also merges /share/kanaria-stt/replace.tsv if present.
+  debug:
+    name: Debug logging
+    description: >-
+      Enable verbose debug logging.
+network:
+  10300/tcp: Wyoming Protocol (leave blank for automatic Supervisor discovery)

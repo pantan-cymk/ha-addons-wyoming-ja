@@ -1,0 +1,19 @@
+configuration:
+  default_voice:
+    name: 既定の話者
+    description: >-
+      クライアント側から話者が指定されなかった場合に使用する話者（mio / yamato）。
+  speed:
+    name: 話速
+    description: >-
+      読み上げ速度の倍率（0.5〜2.0、既定 1.0）。1.05〜1.15 程度で少しキビキビした応答になります。
+  threads:
+    name: CPU スレッド数
+    description: >-
+      音声合成に使用する CPU スレッド数。
+  debug:
+    name: デバッグログ
+    description: >-
+      詳細なデバッグログを出力します。
+network:
+  10200/tcp: Wyoming Protocol（通常は空欄のままで自動検出されます）

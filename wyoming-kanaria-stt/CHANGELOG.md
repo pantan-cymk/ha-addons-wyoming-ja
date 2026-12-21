@@ -1,0 +1,18 @@
+# Changelog
+
+## 0.3.0
+
+- STT 後処理の日本語クレンジング機能を追加（第 1 層: NFKC・句読点/スペース正規化、第 2 層: 語頭フィラー除去、第 3 層: 置換辞書 YAML リストおよび `/share/kanaria-stt/replace.tsv`）
+- 置換が発生した場合に `raw -> clean` をログ出力するように改善
+- バックアップからダウンロード済みモデルとキャッシュを除外（`backup_exclude`）
+
+## 0.2.0
+
+- C++ ネイティブの `sherpa-onnx` バックエンドを追加（公式 Python バックエンドへの自動フォールバック付き）
+- 発話前後の適応的無音トリム＋フェード・パディング処理（`trim_silence`）を追加
+- `/share/kanaria-stt/hotwords.txt` によるホットワードブースト対応（`backend: sherpa` + `search: beam`）
+- `OMP_WAIT_POLICY=PASSIVE` の設定と通信ログの抑制
+
+## 0.1.0
+
+- 初回リリース（Parakeet-Inc/kanaria v1.0 の Wyoming STT サーバー）

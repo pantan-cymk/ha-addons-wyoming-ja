@@ -48,3 +48,12 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 - **chibi-tts / chibi-yomi**: [simulacra-inc/chibi-tts](https://github.com/simulacra-inc/chibi-tts) / [simulacra-inc/chibi-yomi](https://github.com/simulacra-inc/chibi-yomi)（Apache License 2.0）
 - **sherpa-onnx**: [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache License 2.0）
 - **Wyoming Protocol**: [OHF-Voice / Rhasspy](https://github.com/rhasspy/wyoming)（MIT License）
+
+> [!NOTE]
+> **ご利用にあたって**
+>
+> 本リポジトリのアドオンは、自宅の Home Assistant 環境（Raspberry Pi 4 8GB / HAOS）向けに **AI の補助を活用しながら作成・動作確認したもの** を、同じような構成を試したい方向けに参考として公開しています。
+>
+> 個人用途をベースにしているため、他環境での動作保証・継続的な更新・個別のサポートは行っておりません。ご利用や改変は自己責任にてお願いいたします。
+>
+> *Note: This is a personal project created with AI assistance and tested only on Raspberry Pi 4 (8GB, HAOS). Provided as-is with no warranty or individual support.*

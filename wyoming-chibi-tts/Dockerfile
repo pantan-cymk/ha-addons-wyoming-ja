@@ -1,8 +1,12 @@
 FROM python:3.12-slim
 
+ARG CHIBI_YOMI_REF=main
+ARG CHIBI_TTS_REF=main
+
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    OMP_WAIT_POLICY=PASSIVE
+    OMP_WAIT_POLICY=PASSIVE \
+    ORT_DISABLE_TELEMETRY=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
@@ -13,18 +17,21 @@ WORKDIR /app
 
 # x86_64 では CUDA なしの CPU 版 PyTorch を明示取得し、ARM64 (aarch64) にも対応させる
 RUN if [ "$(uname -m)" = "x86_64" ]; then \
-      pip install --index-url https://download.pytorch.org/whl/cpu torch; \
+      pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.4.0,<3"; \
     else \
-      pip install --extra-index-url https://download.pytorch.org/whl/cpu torch; \
+      pip install --extra-index-url https://download.pytorch.org/whl/cpu "torch>=2.4.0,<3"; \
     fi \
     && pip install \
-      git+https://github.com/simulacra-inc/chibi-yomi \
-      git+https://github.com/simulacra-inc/chibi-tts \
-      "wyoming>=1.6.0" \
-      huggingface_hub
+      "git+https://github.com/simulacra-inc/chibi-yomi@${CHIBI_YOMI_REF}" \
+      "git+https://github.com/simulacra-inc/chibi-tts@${CHIBI_TTS_REF}" \
+      "wyoming>=1.6.0,<2" \
+      "huggingface_hub>=0.25.0,<2"
 
 COPY server.py /app/server.py
 
 EXPOSE 10200
+
+HEALTHCHECK --start-period=10m --interval=30s --timeout=5s --retries=3 \
+    CMD ["python", "/app/server.py", "--healthcheck"]
 
 CMD ["python", "/app/server.py"]

@@ -1,5 +1,5 @@
 name: "Wyoming Kanaria STT"
-version: "0.3.0"
+version: "0.3.1"
 slug: "wyoming_kanaria_stt"
 description: "CPUで高速に動く日本語音声認識 (Parakeet-Inc/kanaria v1.0) のWyomingサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-kanaria-stt"

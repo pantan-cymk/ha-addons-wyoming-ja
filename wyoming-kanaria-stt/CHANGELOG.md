@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- コンテナ `HEALTHCHECK`（Wyoming `describe` 応答確認）を追加
+- `SIGTERM` / `SIGINT` 受信時のクリーンシャットダウン対応を追加
+- `ENV ORT_DISABLE_TELEMETRY=1` を追加し、主要パッケージの上限バージョンおよび公式サンプルの `v1.0` リビジョンを固定
+- アドオン用 `icon.png` / `logo.png` を追加
+
 ## 0.3.0
 
 - STT 後処理の日本語クレンジング機能を追加（第 1 層: NFKC・句読点/スペース正規化、第 2 層: 語頭フィラー除去、第 3 層: 置換辞書 YAML リストおよび `/share/kanaria-stt/replace.tsv`）

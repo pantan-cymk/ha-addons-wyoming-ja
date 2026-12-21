@@ -1,3 +1,11 @@
+# Home Assistant Add-ons: Wyoming Japanese Voice (Kanaria STT / Chibi TTS)
+
+Home Assistant OS（HAOS）上で、**完全ローカル・CPU のみ・低遅延**で日本語音声アシスタント（Assist）を動かすための Wyoming Protocol アドオンリポジトリです。
+
+Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計で実用的な応答速度を目指して設計しています。
+
+> **English summary:** Lightweight, CPU-only Japanese Speech-to-Text (`Parakeet-Inc/kanaria` v1.0 via `sherpa-onnx`) and Text-to-Speech (`simulacra-inc/chibi-tts` + `chibi-yomi`) Wyoming add-ons for Home Assistant OS.
+
 > [!NOTE]
 > **ご利用にあたって**
 >
@@ -6,14 +14,6 @@
 > 個人用途をベースにしているため、他環境での動作保証・継続的な更新・個別のサポートは行っておりません。ご利用や改変は自己責任にてお願いいたします。
 >
 > *Note: This is a personal project created with AI assistance and tested only on Raspberry Pi 4 (8GB, HAOS). Provided as-is with no warranty or individual support.*
-
-# Home Assistant Add-ons: Wyoming Japanese Voice (Kanaria STT / Chibi TTS)
-
-Home Assistant OS（HAOS）上で、**完全ローカル・CPU のみ・低遅延**で日本語音声アシスタント（Assist）を動かすための Wyoming Protocol アドオンリポジトリです。
-
-Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計で実用的な応答速度を目指して設計しています。
-
-> **English summary:** Lightweight, CPU-only Japanese Speech-to-Text (`Parakeet-Inc/kanaria` v1.0 via `sherpa-onnx`) and Text-to-Speech (`simulacra-inc/chibi-tts` + `chibi-yomi`) Wyoming add-ons for Home Assistant OS.
 
 ## 収録アドオン
 

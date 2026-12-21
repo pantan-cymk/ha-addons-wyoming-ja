@@ -15,7 +15,34 @@ Features:
 
 from __future__ import annotations
 
+def _run_healthcheck(port: int = 10300, expected: bytes = b"kanaria") -> int:
+    """Lightweight Wyoming Describe healthcheck executed before heavy imports."""
+    import socket as _socket
+
+    try:
+        with _socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
+            sock.settimeout(2.0)
+            sock.sendall(b'{"type":"describe"}\n')
+            buf = bytearray()
+            while len(buf) < 8192:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if expected in buf:
+                    return 0
+    except OSError:
+        return 1
+    return 0 if expected in buf else 1
+
+
+if "--healthcheck" in __import__("sys").argv[1:]:
+    raise SystemExit(_run_healthcheck())
+
+
 import asyncio
+import contextlib
+import signal
 import inspect
 import json
 import logging
@@ -960,8 +987,8 @@ async def main() -> None:
         len(cleaner_cfg.pause_fillers) if cleaner_cfg.strip_leading_fillers else 0,
         len(cleaner_cfg.replacements),
     )
-    try:
-        await server.run(
+    run_task = asyncio.create_task(
+        server.run(
             partial(
                 KanariaSttEventHandler,
                 wyoming_info,
@@ -971,8 +998,31 @@ async def main() -> None:
                 cleaner_cfg,
             )
         )
+    )
+    loop = asyncio.get_running_loop()
+
+    def _request_shutdown(sig_name: str) -> None:
+        _LOGGER.info("Received %s, shutting down...", sig_name)
+        if not run_task.done():
+            run_task.cancel()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_shutdown, sig.name)
+        except NotImplementedError:
+            pass
+
+    try:
+        await run_task
+    except asyncio.CancelledError:
+        pass
     finally:
         discovery_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await discovery_task
+        if hasattr(server, "stop"):
+            with contextlib.suppress(Exception):
+                await server.stop()
 
 
 if __name__ == "__main__":

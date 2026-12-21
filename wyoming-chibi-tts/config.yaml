@@ -1,5 +1,5 @@
 name: "Wyoming Chibi TTS"
-version: "0.2.0"
+version: "0.2.1"
 slug: "wyoming_chibi_tts"
 description: "超軽量な日本語TTS (simulacra-inc/chibi-tts + chibi-yomi) のWyomingサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-chibi-tts"

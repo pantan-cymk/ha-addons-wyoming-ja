@@ -47,6 +47,10 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 - `wyoming-kanaria-stt` はコンテナ内 `10300/tcp`、`wyoming-chibi-tts` はコンテナ内 `10200/tcp` を使用しますが、ホスト側ポートは初期状態で未割り当て（`null`）のため、公式の Whisper / Piper アドオンと同時に起動して比較運用できます。
 - Home Assistant の Supervisor Discovery により自動で検出されます。
 
+## 日本語 Assist の設定例（おまけ）
+
+非 LLM（ルールベース）で時刻・タイマー・メディア・買い物リスト・天気・アラームなどを日本語で操作するための参考設定（`custom_sentences/ja/` および会話オートメーション）を [`examples/`](./examples/) にまとめています。
+
 ## ライセンスとクレジット
 
 本リポジトリのアドオン構成ファイルおよびラッパースクリプトは [MIT License](./LICENSE) で公開しています。モデル重み自体は同梱しておらず、初回起動時に各配布元から自動的にダウンロードされます。

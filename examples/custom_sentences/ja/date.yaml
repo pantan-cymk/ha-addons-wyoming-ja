@@ -1,0 +1,14 @@
+language: "ja"
+intents:
+  HassGetCurrentDate:
+    data:
+      - sentences:
+          - "(今日|きょう)[は|が|って](何月何日|何日|何曜日)[に|ですか|だっけ|だった|でしたか][、]"
+          - "(今日|きょう)[の](日付|日にち|曜日|日付と曜日|日にちと曜日)[は|が|を|を教えて|教えて|ですか][、]"
+          - "(日付|日にち|曜日|日付と曜日)[は|を]教えて[、]"
+responses:
+  intents:
+    HassGetCurrentDate:
+      default: >-
+        {% set weekdays = ['月', '火', '水', '木', '金', '土', '日'] %}
+        今日は{{ slots.date.month }}月{{ slots.date.day }}日、{{ weekdays[slots.date.weekday()] }}曜日です。

@@ -1,0 +1,319 @@
+# 自宅・職場（2地点対応）の天気・雨/傘チェック・〇時間後の予報を音声で読み上げるオートメーション
+#
+# 使い方:
+#   Home Assistant の「設定」→「オートメーションとシーン」→「オートメーションを作成」
+#   → 右上「⋮」→「YAMLで編集」にこの内容を貼り付けて保存してください。
+#
+# 書き換えポイント（必須）:
+#   - `weather.forecast_home`   : 自宅の天気エンティティ ID に書き換えてください
+#   - `weather.forecast_office` : 2地点目（職場など）の天気エンティティ ID に書き換えてください
+#     ※ 自宅の1地点だけで使う場合は、`weather.forecast_office` も `weather.forecast_home` にして
+#       `target_entities` の 2 要素リストを 1 要素に減らしてください。
+#   - 特定の地名でも呼び出したい場合は、`triggers` と `ask_office` の語句に追記してください。
+
+alias: 音声で天気を読み上げ
+triggers:
+  - trigger: conversation
+    command:
+      - '[(今|現在|今日|きょう|明日|あした|明後日|あさって)[の]]天気[は|が|を|を教えて|教えて|どう|はどう|ですか][、]'
+      - (自宅|家|うち|ホーム|職場|会社|オフィス|勤務先|両方|自宅と職場|出勤)[の][(今|現在|今日|きょう|明日|あした|明後日|あさって)[の]]天気[は|が|を|を教えて|教えて|どう|はどう|ですか][、]
+      - (今|現在|今日|きょう|明日|あした|明後日|あさって)[の](自宅|家|うち|ホーム|職場|会社|オフィス|勤務先|両方|自宅と職場)[の]天気[は|が|を|を教えて|教えて|どう|はどう|ですか][、]
+      - '[(自宅|家|うち|ホーム|職場|会社|オフィス|勤務先|両方)[の]]{hours}時間後[の]天気[は|が|を|を教えて|教えて|どう|はどう|ですか][、]'
+      - '[(自宅|家|うち|ホーム|職場|会社|オフィス|勤務先|両方)[の|は]][これから|今後|今日|きょう|明日|あした|明後日|あさって][は|に](雨|雪)[が|は](降る|ふる|降りそう|ふりそう)[かな|ですか][、]'
+      - '[(自宅|家|うち|ホーム|職場|会社|オフィス|勤務先|両方)[は|で]][今日|きょう|これから]傘[は|が](いる|要る|必要|いりますか|必要ですか)[かな][、]'
+actions:
+  - variables:
+      s: "{{ trigger.sentence | replace(' ', '') | replace('　', '') }}"
+      ask_home: "{{ ('自宅' in s) or ('家' in s) or ('うち' in s) or ('ホーム' in s) }}"
+      ask_office: >-
+        {{ ('職場' in s) or ('会社' in s) or ('オフィス' in s) or ('勤務先' in s) }}
+      ask_both_explicit: >-
+        {{ ('両方' in s) or ('まとめて' in s) or ('出勤' in s) or (ask_home and ask_office) }}
+      is_morning: '{{ 5 <= now().hour < 10 }}'
+      hours_ahead: >-
+        {% set fw = '０１２３４５６７８９' %}
+        {% set kmap = {'〇':0,'零':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9} %}
+        {% set norm = namespace(t=s) %}
+        {% for i in range(10) %}
+          {% set norm.t = norm.t | replace(fw[i], i | string) %}
+        {% endfor %}
+        {% set m = norm.t | regex_findall('([0-9〇零一二三四五六七八九十]+)時間後') %}
+        {% if m | length == 0 %}
+          0
+        {% elif m[0] | int(-1) > 0 %}
+          {{ m[0] | int }}
+        {% else %}
+          {% set p = namespace(total=0, cur=0) %}
+          {% for ch in m[0] %}
+            {% if ch in kmap %}
+              {% set p.cur = kmap[ch] %}
+            {% elif ch == '十' %}
+              {% set p.total = p.total + (p.cur if p.cur > 0 else 1) * 10 %}
+              {% set p.cur = 0 %}
+            {% endif %}
+          {% endfor %}
+          {{ p.total + p.cur }}
+        {% endif %}
+      day_offset: |-
+        {% if '明後日' in s or 'あさって' in s %}
+          2
+        {% elif '明日' in s or 'あした' in s %}
+          1
+        {% elif '今日' in s or 'きょう' in s or 'これから' in s or '今後' in s %}
+          0
+        {% elif '今' in s or '現在' in s %}
+          -1
+        {% else %}
+          0
+        {% endif %}
+      is_rain_check: "{{ ('雨' in s) or ('雪' in s) or ('傘' in s) }}"
+      forecast_mode: |-
+        {% if hours_ahead | int(0) > 0 %}
+          hourly_at
+        {% elif is_rain_check and (day_offset | int(0)) <= 0 %}
+          rain_check
+        {% elif (day_offset | int(0)) == -1 %}
+          current
+        {% else %}
+          daily
+        {% endif %}
+      # ▼ ご自身の天気エンティティ ID に書き換えてください
+      target_entities: >-
+        {% if ask_both_explicit %}
+          {{ ['weather.forecast_home', 'weather.forecast_office'] }}
+        {% elif ask_office %}
+          {{ ['weather.forecast_office'] }}
+        {% elif ask_home %}
+          {{ ['weather.forecast_home'] }}
+        {% elif is_morning and (forecast_mode in ['daily', 'rain_check']) and (day_offset | int(0)) == 0 %}
+          {{ ['weather.forecast_home', 'weather.forecast_office'] }}
+        {% else %}
+          {{ ['weather.forecast_home'] }}
+        {% endif %}
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ forecast_mode in ['hourly_at', 'rain_check'] }}"
+        sequence:
+          - action: weather.get_forecasts
+            target:
+              entity_id: '{{ target_entities }}'
+            data:
+              type: hourly
+            response_variable: hourly_res
+            continue_on_error: true
+      - conditions:
+          - condition: template
+            value_template: "{{ forecast_mode == 'daily' }}"
+        sequence:
+          - action: weather.get_forecasts
+            target:
+              entity_id: '{{ target_entities }}'
+            data:
+              type: daily
+            response_variable: daily_res
+            continue_on_error: true
+  - set_conversation_response: >-
+      {% set cond_map = {
+        'clear-night': '晴れ',
+        'cloudy': 'くもり',
+        'exceptional': '荒天',
+        'fog': '霧',
+        'hail': 'ひょう',
+        'lightning': '雷',
+        'lightning-rainy': '雷雨',
+        'partlycloudy': '晴れ時々くもり',
+        'pouring': '大雨',
+        'rainy': '雨',
+        'snowy': '雪',
+        'snowy-rainy': 'みぞれ',
+        'sunny': '晴れ',
+        'windy': '強風',
+        'windy-variant': '強風とくもり'
+      } %}
+      {% set label_map = {
+        'weather.forecast_home': '自宅',
+        'weather.forecast_office': '職場'
+      } %}
+      {% set wet_conds = ['rainy', 'pouring', 'lightning-rainy', 'snowy', 'snowy-rainy', 'hail'] %}
+      {% macro fmt_num(v) -%}
+        {%- set r1 = v | float | round(1) -%}
+        {%- set r0 = v | float | round(0) | int -%}
+        {{- r0 if r1 == r0 else r1 -}}
+      {%- endmacro %}
+      {% set d_off = day_offset | int(0) %}
+      {% set h_ahead = hours_ahead | int(0) %}
+      {% set out = namespace(sentences=[], any_wet=false, all_dry=true, no_hourly=false) %}
+
+      {# --- 1. これから12時間の雨・傘チェック --- #}
+      {% if forecast_mode == 'rain_check' %}
+        {% set now_ts = now().timestamp() %}
+        {% set limit_ts = (now() + timedelta(hours=12)).timestamp() %}
+        {% for ent in target_entities %}
+          {% set place = label_map.get(ent, '指定の場所') %}
+          {% set forecasts = hourly_res.get(ent, {}).get('forecast', []) if hourly_res is defined and hourly_res is mapping else [] %}
+          {% set scan = namespace(checked=0, first_dt=none, has_snow=false, max_prob=0, max_prec=0.0) %}
+          {% for f in forecasts %}
+            {% set dt = as_datetime(f.datetime) %}
+            {% if dt is not none and (now_ts - 1800) <= dt.timestamp() <= limit_ts %}
+              {% set scan.checked = scan.checked + 1 %}
+              {% set cond = f.get('condition', '') %}
+              {% set prob = f.get('precipitation_probability') %}
+              {% set prec = f.get('precipitation') %}
+              {% set is_wet = (cond in wet_conds) or (prob is not none and (prob | float(0)) >= 30) or (prec is not none and (prec | float(0)) >= 0.2) %}
+              {% if is_wet %}
+                {% if scan.first_dt is none %}
+                  {% set scan.first_dt = dt | as_local %}
+                {% endif %}
+                {% if cond in ['snowy', 'snowy-rainy'] %}
+                  {% set scan.has_snow = true %}
+                {% endif %}
+                {% if prob is not none and (prob | float(0)) > scan.max_prob %}
+                  {% set scan.max_prob = prob | float(0) | round(0) | int %}
+                {% endif %}
+                {% if prec is not none and (prec | float(0)) > scan.max_prec %}
+                  {% set scan.max_prec = prec | float(0) %}
+                {% endif %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {% if scan.checked == 0 %}
+            {% set out.no_hourly = true %}
+            {% set out.all_dry = false %}
+            {% set out.sentences = out.sentences + [place ~ 'の時間別予報を取得できませんでした。'] %}
+          {% elif scan.first_dt is not none %}
+            {% set out.any_wet = true %}
+            {% set out.all_dry = false %}
+            {% set precip_word = '雪や雨' if scan.has_snow else '雨' %}
+            {% set timing = 'まもなく' if scan.first_dt.timestamp() <= (now_ts + 1800) else (scan.first_dt.hour ~ '時ごろから') %}
+            {% set detail = namespace(parts=[place ~ 'は' ~ timing ~ precip_word ~ 'の予報です']) %}
+            {% if scan.max_prob > 0 %}
+              {% set detail.parts = detail.parts + ['最大降水確率は' ~ scan.max_prob ~ 'パーセント'] %}
+            {% elif scan.max_prec > 0 %}
+              {% set detail.parts = detail.parts + ['最大予想降水量は' ~ fmt_num(scan.max_prec) ~ 'ミリ'] %}
+            {% endif %}
+            {% set out.sentences = out.sentences + [detail.parts | join('、') ~ '。'] %}
+          {% else %}
+            {% set out.sentences = out.sentences + [place ~ 'は今後12時間、雨の予報はありません。'] %}
+          {% endif %}
+        {% endfor %}
+        {% if out.all_dry and (target_entities | length) > 1 %}
+          自宅も職場も、今後12時間は雨の予報はありません。
+        {% elif out.any_wet %}
+          {{ out.sentences | join('') }}傘があると安心です。
+        {% else %}
+          {{ out.sentences | join('') }}
+        {% endif %}
+
+      {# --- 2. 〇時間後の天気 --- #}
+      {% elif forecast_mode == 'hourly_at' %}
+        {% set target_ts = (now() + timedelta(hours=h_ahead)).timestamp() %}
+        {% for ent in target_entities %}
+          {% set place = label_map.get(ent, '指定の場所') %}
+          {% set forecasts = hourly_res.get(ent, {}).get('forecast', []) if hourly_res is defined and hourly_res is mapping else [] %}
+          {% set pick = namespace(best=none, best_diff=999999999) %}
+          {% for f in forecasts %}
+            {% set dt = as_datetime(f.datetime) %}
+            {% if dt is not none %}
+              {% set diff = (dt.timestamp() - target_ts) | abs %}
+              {% if diff < pick.best_diff %}
+                {% set pick.best_diff = diff %}
+                {% set pick.best = f %}
+              {% endif %}
+            {% endif %}
+          {% endfor %}
+          {% if pick.best is none %}
+            {% set out.sentences = out.sentences + [place ~ 'の' ~ h_ahead ~ '時間後の予報を取得できませんでした。'] %}
+          {% else %}
+            {% set f = pick.best %}
+            {% set f_hour = (as_datetime(f.datetime) | as_local).hour %}
+            {% set f_cond = cond_map.get(f.get('condition', ''), f.get('condition', '不明')) %}
+            {% set parts = namespace(p=[h_ahead ~ '時間後、' ~ f_hour ~ '時ごろの' ~ place ~ 'は' ~ f_cond]) %}
+            {% if f.get('temperature') is not none %}
+              {% set parts.p = parts.p + ['気温は' ~ fmt_num(f.get('temperature')) ~ '度'] %}
+            {% endif %}
+            {% if f.get('precipitation_probability') is not none %}
+              {% set parts.p = parts.p + ['降水確率は' ~ (f.get('precipitation_probability') | float | round(0) | int) ~ 'パーセント'] %}
+            {% elif f.get('precipitation') is not none and (f.get('precipitation') | float(0)) > 0 %}
+              {% set parts.p = parts.p + ['予想降水量は' ~ fmt_num(f.get('precipitation')) ~ 'ミリ'] %}
+            {% endif %}
+            {% set out.sentences = out.sentences + [parts.p | join('、') ~ 'です。'] %}
+          {% endif %}
+        {% endfor %}
+        {{ out.sentences | join('') }}
+
+      {# --- 3. 現在の天気 --- #}
+      {% elif forecast_mode == 'current' %}
+        {% for ent in target_entities %}
+          {% set place = label_map.get(ent, '指定の場所') %}
+          {% set cur_state = states(ent) %}
+          {% if cur_state in ['unavailable', 'unknown'] %}
+            {% set out.sentences = out.sentences + [place ~ 'の天気情報を取得できませんでした。'] %}
+          {% else %}
+            {% set cur_cond = cond_map.get(cur_state, cur_state) %}
+            {% set cur_temp = state_attr(ent, 'temperature') %}
+            {% set cur_hum = state_attr(ent, 'humidity') %}
+            {% set parts = namespace(p=['現在の' ~ place ~ 'は' ~ cur_cond]) %}
+            {% if cur_temp is not none %}
+              {% set parts.p = parts.p + ['気温は' ~ fmt_num(cur_temp) ~ '度'] %}
+            {% endif %}
+            {% if cur_hum is not none %}
+              {% set parts.p = parts.p + ['湿度は' ~ (cur_hum | float | round(0) | int) ~ 'パーセント'] %}
+            {% endif %}
+            {% set out.sentences = out.sentences + [parts.p | join('、') ~ 'です。'] %}
+          {% endif %}
+        {% endfor %}
+        {{ out.sentences | join('') }}
+
+      {# --- 4. 今日・明日・明後日の日別予報（朝や両方指定時は自宅＋職場まとめ） --- #}
+      {% else %}
+        {% set target_date = (now() + timedelta(days=d_off)).date() %}
+        {% set day_label = '今日' if d_off == 0 else ('明日' if d_off == 1 else '明後日') %}
+        {% for ent in target_entities %}
+          {% set place = label_map.get(ent, '指定の場所') %}
+          {% set cur_state = states(ent) %}
+          {% set cur_cond = cond_map.get(cur_state, cur_state) %}
+          {% set cur_temp = state_attr(ent, 'temperature') %}
+          {% set forecasts = daily_res.get(ent, {}).get('forecast', []) if daily_res is defined and daily_res is mapping else [] %}
+          {% set hit = namespace(item=none) %}
+          {% for f in forecasts %}
+            {% set dt = as_datetime(f.datetime) %}
+            {% if hit.item is none and dt is not none and (dt | as_local).date() == target_date %}
+              {% set hit.item = f %}
+            {% endif %}
+          {% endfor %}
+          {% if cur_state in ['unavailable', 'unknown'] and hit.item is none %}
+            {% set out.sentences = out.sentences + [place ~ 'の天気情報を取得できませんでした。'] %}
+          {% elif hit.item is none and d_off == 0 %}
+            {% set parts = namespace(p=['現在の' ~ place ~ 'は' ~ cur_cond]) %}
+            {% if cur_temp is not none %}
+              {% set parts.p = parts.p + ['気温は' ~ fmt_num(cur_temp) ~ '度'] %}
+            {% endif %}
+            {% set out.sentences = out.sentences + [parts.p | join('、') ~ 'です。'] %}
+          {% elif hit.item is none %}
+            {% set out.sentences = out.sentences + [day_label ~ 'の' ~ place ~ 'の天気予報を取得できませんでした。'] %}
+          {% else %}
+            {% set f = hit.item %}
+            {% set f_cond = cond_map.get(f.get('condition', ''), f.get('condition', '不明')) %}
+            {% set head = (day_label ~ 'の' ~ place ~ 'は' ~ f_cond) if loop.first else (place ~ 'は' ~ f_cond) %}
+            {% set parts = namespace(p=[head]) %}
+            {% if d_off == 0 and cur_temp is not none and loop.first %}
+              {% set parts.p = parts.p + ['現在' ~ fmt_num(cur_temp) ~ '度'] %}
+            {% endif %}
+            {% if f.get('temperature') is not none %}
+              {% set parts.p = parts.p + ['最高' ~ fmt_num(f.get('temperature')) ~ '度'] %}
+            {% endif %}
+            {% if f.get('templow') is not none %}
+              {% set parts.p = parts.p + ['最低' ~ fmt_num(f.get('templow')) ~ '度'] %}
+            {% endif %}
+            {% if f.get('precipitation_probability') is not none %}
+              {% set parts.p = parts.p + ['降水確率' ~ (f.get('precipitation_probability') | float | round(0) | int) ~ 'パーセント'] %}
+            {% elif f.get('precipitation') is not none and (f.get('precipitation') | float(0)) > 0 %}
+              {% set parts.p = parts.p + ['予想降水量' ~ fmt_num(f.get('precipitation')) ~ 'ミリ'] %}
+            {% endif %}
+            {% set out.sentences = out.sentences + [parts.p | join('、') ~ 'です。'] %}
+          {% endif %}
+        {% endfor %}
+        {{ out.sentences | join('') }}
+      {% endif %}
+mode: single

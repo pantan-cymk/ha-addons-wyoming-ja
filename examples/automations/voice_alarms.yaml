@@ -1,0 +1,467 @@
+# HACS カスタム統合「Voice Alarms」を日本語の音声コマンドで操作するオートメーション
+# （セット・停止・キャンセル・スヌーズ・一覧読み上げ、漢数字/午前午後/曜日繰り返し対応）
+#
+# 前提条件:
+#   - HACS から `voice_alarms` カスタム統合を導入済みであること
+#   - Assist Satellite（assist_satellite.*）を搭載した音声サテライトから話しかけること
+#
+# 使い方:
+#   Home Assistant の「設定」→「オートメーションとシーン」→「オートメーションを作成」
+#   → 右上「⋮」→「YAMLで編集」にこの内容を貼り付けて保存してください。
+#   ※ エンティティ ID は発話元のデバイスから自動解決するため、基本は書き換え不要です。
+
+alias: 音声でVoice Alarmsを操作
+triggers:
+  - trigger: conversation
+    id: set
+    command:
+      - '{expr}アラーム[を](セットして|設定して|セット|設定|かけて)[、]'
+      - '{expr}にアラーム[、]'
+      - アラーム[を]{expr}[に](セットして|設定して|セット|設定|かけて|して)[、]
+      - '{expr}に(起こして|おこして)[、]'
+  - trigger: conversation
+    id: dismiss
+    command:
+      - アラーム[を|も](止めて|とめて|停止|停止して|終了して)[、]
+  - trigger: conversation
+    id: cancel
+    command:
+      - アラーム[を|も](キャンセル|削除|消去|取り消し|解除)[して|してる][、]
+      - アラーム[を|も](消して|オフにして)[、]
+      - アラーム[を|も](すべて|全て|全部)(キャンセル|削除|消去|取り消し|解除)[して|してる][、]
+      - アラーム[を|も](すべて|全て|全部)(消して|オフにして)[、]
+      - '{expr}[の]アラーム[を|も](キャンセル|削除|消去|取り消し|解除)[して|してる][、]'
+      - '{expr}[の]アラーム[を|も](消して|オフにして)[、]'
+      - アラーム[を|も]{expr}(キャンセル|削除|消去|取り消し|解除)[して|してる][、]
+  - trigger: conversation
+    id: snooze
+    command:
+      - '[アラームを]スヌーズ[して][、]'
+      - '[アラームを]{snooze_min}分[後に]スヌーズ[して][、]'
+      - あと{snooze_min}分(寝かせて|ねかせて|スヌーズ[して]|待って)[、]
+  - trigger: conversation
+    id: list
+    command:
+      - '[今の|設定中の|セットされている]アラーム[を](教えて|確認して|読んで|読み上げて)[、]'
+      - アラーム[の](一覧|リスト|確認|予定)[を教えて|教えて|は][、]
+      - アラーム[は]何時[にセットされてる|にセットされている|だっけ|ですか][、]
+actions:
+  - variables:
+      sat_entity: |-
+        {% if trigger.device_id %}
+          {{ device_entities(trigger.device_id) | select('match', '^assist_satellite\.') | first | default('') }}
+        {% endif %}
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: set
+        sequence:
+          - variables:
+              parsed_time: >-
+                {% set fw = '０１２３４５６７８９' %}
+                {% set kmap = {'〇':0,'零':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9} %}
+                {% set norm = namespace(s=trigger.sentence | replace(' ', '') | replace('　', '') | replace('：', ':') | replace('時半', '時30分')) %}
+                {% for i in range(10) %}
+                  {% set norm.s = norm.s | replace(fw[i], i | string) %}
+                {% endfor %}
+                {% set m_colon = norm.s | regex_findall('([0-9]{1,2}):([0-9]{1,2})') %}
+                {% set m_jp = norm.s | regex_findall('([0-9〇零一二三四五六七八九十]+)時(?:([0-9〇零一二三四五六七八九十]+)分)?') %}
+                {% set res = namespace(h=-1, m=0) %}
+                {% if m_colon | length > 0 %}
+                  {% set res.h = m_colon[0][0] | int(-1) %}
+                  {% set res.m = m_colon[0][1] | int(-1) %}
+                {% elif m_jp | length > 0 %}
+                  {% for idx, raw in [(0, m_jp[0][0]), (1, m_jp[0][1])] %}
+                    {% if raw == '' %}
+                      {% set val = 0 %}
+                    {% elif raw | int(-1) >= 0 %}
+                      {% set val = raw | int %}
+                    {% else %}
+                      {% set p = namespace(total=0, cur=0) %}
+                      {% for ch in raw %}
+                        {% if ch in kmap %}
+                          {% set p.cur = kmap[ch] %}
+                        {% elif ch == '十' %}
+                          {% set p.total = p.total + (p.cur if p.cur > 0 else 1) * 10 %}
+                          {% set p.cur = 0 %}
+                        {% endif %}
+                      {% endfor %}
+                      {% set val = p.total + p.cur %}
+                    {% endif %}
+                    {% if idx == 0 %}{% set res.h = val %}{% else %}{% set res.m = val %}{% endif %}
+                  {% endfor %}
+                {% endif %}
+                {% set is_pm = ('午後' in norm.s) or ('夕方' in norm.s) or ('夜' in norm.s) %}
+                {% set is_am = ('午前' in norm.s) or ('朝' in norm.s) or ('深夜' in norm.s) %}
+                {% if res.h >= 0 %}
+                  {% if is_pm and res.h < 12 %}{% set res.h = res.h + 12 %}{% endif %}
+                  {% if is_am and res.h == 12 %}{% set res.h = 0 %}{% endif %}
+                {% endif %}
+                {% if 0 <= res.h <= 23 and 0 <= res.m <= 59 %}
+                  {{ '%02d:%02d' | format(res.h, res.m) }}
+                {% else %}
+                  invalid
+                {% endif %}
+              weekdays_list: >-
+                {% set s = trigger.sentence | replace(' ', '') | replace('　', '') %}
+                {% if '毎日' in s %}
+                  {{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }}
+                {% elif '平日' in s %}
+                  {{ ['mon', 'tue', 'wed', 'thu', 'fri'] }}
+                {% elif '週末' in s or '土日' in s %}
+                  {{ ['sat', 'sun'] }}
+                {% elif '毎週' in s %}
+                  {% set dmap = [('月','mon'),('火','tue'),('水','wed'),('木','thu'),('金','fri'),('土','sat'),('日','sun')] %}
+                  {% set ns = namespace(days=[]) %}
+                  {% for jp, code in dmap %}
+                    {% if (jp ~ '曜') in s %}{% set ns.days = ns.days + [code] %}{% endif %}
+                  {% endfor %}
+                  {{ ns.days }}
+                {% else %}
+                  {{ [] }}
+                {% endif %}
+              parsed_date: >-
+                {% set s = trigger.sentence | replace(' ', '') | replace('　', '') %}
+                {% if '明後日' in s or 'あさって' in s %}
+                  +2
+                {% elif '明日' in s or 'あした' in s %}
+                  tomorrow
+                {% elif '今日' in s or 'きょう' in s %}
+                  today
+                {% elif '毎週' not in s %}
+                  {% set dmap = [('月','monday'),('火','tuesday'),('水','wednesday'),('木','thursday'),('金','friday'),('土','saturday'),('日','sunday')] %}
+                  {% set ns = namespace(val='') %}
+                  {% for jp, code in dmap %}
+                    {% if (jp ~ '曜') in s and ns.val == '' %}{% set ns.val = code %}{% endif %}
+                  {% endfor %}
+                  {{ ns.val }}
+                {% else %}
+                  {{ '' }}
+                {% endif %}
+          - if:
+              - condition: template
+                value_template: "{{ sat_entity | trim == '' }}"
+            then:
+              - set_conversation_response: アラームを鳴らす音声サテライト端末を特定できませんでした。サテライト本体から話しかけてください。
+            else:
+              - if:
+                  - condition: template
+                    value_template: "{{ parsed_time == 'invalid' }}"
+                then:
+                  - set_conversation_response: 時刻をうまく読み取れませんでした。
+                else:
+                  - choose:
+                      - conditions:
+                          - condition: template
+                            value_template: '{{ weekdays_list | length > 0 }}'
+                        sequence:
+                          - action: voice_alarms.add_alarm
+                            data:
+                              target: '{{ sat_entity | trim }}'
+                              time: '{{ parsed_time }}'
+                              weekdays: '{{ weekdays_list }}'
+                      - conditions:
+                          - condition: template
+                            value_template: "{{ parsed_date | trim != '' }}"
+                        sequence:
+                          - action: voice_alarms.add_alarm
+                            data:
+                              target: '{{ sat_entity | trim }}'
+                              time: '{{ parsed_time }}'
+                              date: '{{ parsed_date | trim }}'
+                    default:
+                      - action: voice_alarms.add_alarm
+                        data:
+                          target: '{{ sat_entity | trim }}'
+                          time: '{{ parsed_time }}'
+                  - set_conversation_response: >-
+                      {% set hh = parsed_time.split(':')[0] | int %}
+                      {% set mm = parsed_time.split(':')[1] | int %}
+                      {{ hh }}時{{ (mm ~ '分') if mm > 0 else '' }}にアラームをセットしました。
+      - conditions:
+          - condition: trigger
+            id: dismiss
+        sequence:
+          - action: voice_alarms.list_alarms
+            response_variable: alarm_state
+            data: {}
+          - if:
+              - condition: template
+                value_template: '{{ alarm_state.ringing | length > 0 }}'
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ sat_entity | trim != '' }}"
+                then:
+                  - action: voice_alarms.dismiss
+                    data:
+                      target: '{{ sat_entity | trim }}'
+                else:
+                  - action: voice_alarms.dismiss
+              - set_conversation_response: アラームを止めました。
+            else:
+              - set_conversation_response: 今鳴っているアラームはありません。
+      - conditions:
+          - condition: trigger
+            id: cancel
+        sequence:
+          - action: voice_alarms.list_alarms
+            response_variable: alarm_state
+            data: {}
+          - variables:
+              s: "{{ trigger.sentence | replace(' ', '') | replace('　', '') }}"
+              is_all: >-
+                {{ ('全部' in s) or ('すべて' in s) or ('全て' in s) or ('全アラーム' in s) }}
+              parsed_time: >-
+                {% set fw = '０１２３４５６７８９' %}
+                {% set kmap = {'〇':0,'零':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9} %}
+                {% set norm = namespace(t=s | replace('：', ':') | replace('時半', '時30分')) %}
+                {% for i in range(10) %}
+                  {% set norm.t = norm.t | replace(fw[i], i | string) %}
+                {% endfor %}
+                {% set m_colon = norm.t | regex_findall('([0-9]{1,2}):([0-9]{1,2})') %}
+                {% set m_jp = norm.t | regex_findall('([0-9〇零一二三四五六七八九十]+)時(?:([0-9〇零一二三四五六七八九十]+)分)?') %}
+                {% set res = namespace(h=-1, m=0) %}
+                {% if m_colon | length > 0 %}
+                  {% set res.h = m_colon[0][0] | int(-1) %}
+                  {% set res.m = m_colon[0][1] | int(-1) %}
+                {% elif m_jp | length > 0 %}
+                  {% for idx, raw in [(0, m_jp[0][0]), (1, m_jp[0][1])] %}
+                    {% if raw == '' %}
+                      {% set val = 0 %}
+                    {% elif raw | int(-1) >= 0 %}
+                      {% set val = raw | int %}
+                    {% else %}
+                      {% set p = namespace(total=0, cur=0) %}
+                      {% for ch in raw %}
+                        {% if ch in kmap %}
+                          {% set p.cur = kmap[ch] %}
+                        {% elif ch == '十' %}
+                          {% set p.total = p.total + (p.cur if p.cur > 0 else 1) * 10 %}
+                          {% set p.cur = 0 %}
+                        {% endif %}
+                      {% endfor %}
+                      {% set val = p.total + p.cur %}
+                    {% endif %}
+                    {% if idx == 0 %}{% set res.h = val %}{% else %}{% set res.m = val %}{% endif %}
+                  {% endfor %}
+                {% endif %}
+                {% set is_pm = ('午後' in norm.t) or ('夕方' in norm.t) or ('夜' in norm.t) %}
+                {% set is_am = ('午前' in norm.t) or ('朝' in norm.t) or ('深夜' in norm.t) %}
+                {% if res.h >= 0 %}
+                  {% if is_pm and res.h < 12 %}{% set res.h = res.h + 12 %}{% endif %}
+                  {% if is_am and res.h == 12 %}{% set res.h = 0 %}{% endif %}
+                {% endif %}
+                {% if 0 <= res.h <= 23 and 0 <= res.m <= 59 %}
+                  {{ '%02d:%02d' | format(res.h, res.m) }}
+                {% else %}
+                  invalid
+                {% endif %}
+          - if:
+              - condition: template
+                value_template: >-
+                  {{ (alarm_state.ringing | length > 0) and (not is_all) and (parsed_time == 'invalid') }}
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ sat_entity | trim != '' }}"
+                then:
+                  - action: voice_alarms.dismiss
+                    data:
+                      target: '{{ sat_entity | trim }}'
+                else:
+                  - action: voice_alarms.dismiss
+              - set_conversation_response: 鳴っているアラームを止めました。
+            else:
+              - variables:
+                  cancel_info: >-
+                    {% set all_alarms = alarm_state.alarms if (alarm_state is mapping and alarm_state.get('alarms')) else [] %}
+                    {% set sat = sat_entity | trim %}
+                    {% set ns = namespace(cands=[], targets=[], ids=[], labels=[], matched=[], sat_matched=[], sat_alarms=[], en=[]) %}
+                    {% if is_all %}
+                      {% set ns.cands = all_alarms %}
+                      {% set ns.targets = all_alarms %}
+                    {% elif parsed_time != 'invalid' %}
+                      {% for a in all_alarms %}
+                        {% if a.get('time') == parsed_time %}
+                          {% set ns.matched = ns.matched + [a] %}
+                          {% if sat and a.get('target') == sat %}
+                            {% set ns.sat_matched = ns.sat_matched + [a] %}
+                          {% endif %}
+                        {% endif %}
+                      {% endfor %}
+                      {% set ns.cands = ns.sat_matched if (ns.sat_matched | length > 0) else ns.matched %}
+                      {% set ns.targets = ns.cands %}
+                    {% else %}
+                      {% for a in all_alarms %}
+                        {% if sat and a.get('target') == sat %}
+                          {% set ns.sat_alarms = ns.sat_alarms + [a] %}
+                        {% endif %}
+                      {% endfor %}
+                      {% set base = ns.sat_alarms if (ns.sat_alarms | length > 0) else all_alarms %}
+                      {% set ns.cands = base %}
+                      {% if base | length == 1 %}
+                        {% set ns.targets = base %}
+                      {% elif base | length > 1 %}
+                        {% for a in base %}
+                          {% if a.get('enabled') %}
+                            {% set ns.en = ns.en + [a] %}
+                          {% endif %}
+                        {% endfor %}
+                        {% if ns.en | length == 1 %}
+                          {% set ns.targets = ns.en %}
+                        {% endif %}
+                      {% endif %}
+                    {% endif %}
+                    {% set disp = ns.targets if (ns.targets | length > 0) else ns.cands %}
+                    {% for a in disp %}
+                      {% set t = a.get('time', '00:00') %}
+                      {% set hh = t.split(':')[0] | int %}
+                      {% set mm = t.split(':')[1] | int %}
+                      {% set ns.labels = ns.labels + [hh ~ '時' ~ (mm ~ '分' if mm > 0 else '')] %}
+                    {% endfor %}
+                    {% for a in ns.targets %}
+                      {% set aid = a.get('id') or a.get('alarm_id') or '' %}
+                      {% if aid %}{% set ns.ids = ns.ids + [aid] %}{% endif %}
+                    {% endfor %}
+                    {% if ns.cands | length == 0 %}
+                      {% set mode = 'none' %}
+                    {% elif ns.targets | length == 0 %}
+                      {% set mode = 'ambiguous' %}
+                    {% elif ns.ids | length == 0 %}
+                      {% set mode = 'no_id' %}
+                    {% else %}
+                      {% set mode = 'delete' %}
+                    {% endif %}
+                    {{ {'mode': mode, 'ids': ns.ids, 'labels': ns.labels, 'count': ns.cands | length} }}
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ cancel_info.mode == 'none' }}"
+                    sequence:
+                      - set_conversation_response: |-
+                          {% if parsed_time != 'invalid' %}
+                            {% set hh = parsed_time.split(':')[0] | int %}
+                            {% set mm = parsed_time.split(':')[1] | int %}
+                            {{ hh }}時{{ (mm ~ '分') if mm > 0 else '' }}のアラームは見つかりませんでした。
+                          {% else %}
+                            設定されているアラームはありません。
+                          {% endif %}
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ cancel_info.mode == 'ambiguous' }}"
+                    sequence:
+                      - set_conversation_response: >-
+                          アラームが{{ cancel_info.count }}件設定されています。{{ cancel_info.labels | join('、') }}です。時刻を指定するか、アラームを全部キャンセルしてと言ってください。
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ cancel_info.mode == 'no_id' }}"
+                    sequence:
+                      - set_conversation_response: アラームのIDを読み取れませんでした。
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ cancel_info.mode == 'delete' }}"
+                    sequence:
+                      - repeat:
+                          for_each: '{{ cancel_info.ids }}'
+                          sequence:
+                            - action: voice_alarms.delete_alarm
+                              data:
+                                alarm_id: '{{ repeat.item }}'
+                      - set_conversation_response: |-
+                          {% if cancel_info.ids | length == 1 %}
+                            {{ cancel_info.labels[0] }}のアラームをキャンセルしました。
+                          {% elif is_all %}
+                            アラームを{{ cancel_info.ids | length }}件すべてキャンセルしました。
+                          {% else %}
+                            {{ cancel_info.ids | length }}件のアラームをキャンセルしました。
+                          {% endif %}
+      - conditions:
+          - condition: trigger
+            id: snooze
+        sequence:
+          - action: voice_alarms.list_alarms
+            response_variable: alarm_state
+            data: {}
+          - if:
+              - condition: template
+                value_template: '{{ alarm_state.ringing | length > 0 }}'
+            then:
+              - variables:
+                  snooze_min: >-
+                    {% set fw = '０１２３４５６７８９' %}
+                    {% set kmap = {'〇':0,'零':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9} %}
+                    {% set norm = namespace(s=trigger.sentence | replace(' ', '') | replace('　', '')) %}
+                    {% for i in range(10) %}
+                      {% set norm.s = norm.s | replace(fw[i], i | string) %}
+                    {% endfor %}
+                    {% set m = norm.s | regex_findall('([0-9〇零一二三四五六七八九十]+)分') %}
+                    {% if m | length == 0 %}
+                      9
+                    {% elif m[0] | int(-1) > 0 %}
+                      {{ m[0] | int }}
+                    {% else %}
+                      {% set p = namespace(total=0, cur=0) %}
+                      {% for ch in m[0] %}
+                        {% if ch in kmap %}
+                          {% set p.cur = kmap[ch] %}
+                        {% elif ch == '十' %}
+                          {% set p.total = p.total + (p.cur if p.cur > 0 else 1) * 10 %}
+                          {% set p.cur = 0 %}
+                        {% endif %}
+                      {% endfor %}
+                      {{ (p.total + p.cur) if (p.total + p.cur) > 0 else 9 }}
+                    {% endif %}
+              - if:
+                  - condition: template
+                    value_template: "{{ sat_entity | trim != '' }}"
+                then:
+                  - action: voice_alarms.snooze
+                    data:
+                      target: '{{ sat_entity | trim }}'
+                      minutes: '{{ snooze_min | int }}'
+                else:
+                  - action: voice_alarms.snooze
+                    data:
+                      minutes: '{{ snooze_min | int }}'
+              - set_conversation_response: '{{ snooze_min | int }}分後にスヌーズします。'
+            else:
+              - set_conversation_response: 今鳴っているアラームはありません。
+      - conditions:
+          - condition: trigger
+            id: list
+        sequence:
+          - action: voice_alarms.list_alarms
+            response_variable: alarm_state
+            data: {}
+          - set_conversation_response: >-
+              {% set active = alarm_state.alarms | selectattr('enabled') | list %}
+              {% if active | length == 0 %}
+                有効なアラームは設定されていません。
+              {% else %}
+                {% set wnames = ['月','火','水','木','金','土','日'] %}
+                {% set ns = namespace(parts=[]) %}
+                {% for a in active %}
+                  {% set hh = a.time.split(':')[0] | int %}
+                  {% set mm = a.time.split(':')[1] | int %}
+                  {% set tstr = hh ~ '時' ~ (mm ~ '分' if mm > 0 else '') %}
+                  {% if a.weekdays | length == 7 %}
+                    {% set sched = '毎日' %}
+                  {% elif a.weekdays == [0, 1, 2, 3, 4] %}
+                    {% set sched = '平日' %}
+                  {% elif a.weekdays == [5, 6] %}
+                    {% set sched = '週末' %}
+                  {% elif a.weekdays | length > 0 %}
+                    {% set d = namespace(s='') %}
+                    {% for idx in a.weekdays %}{% set d.s = d.s ~ wnames[idx] %}{% endfor %}
+                    {% set sched = '毎週' ~ d.s ~ '曜' %}
+                  {% elif a.date %}
+                    {% set sched = a.date %}
+                  {% else %}
+                    {% set sched = '' %}
+                  {% endif %}
+                  {% set ns.parts = ns.parts + [(sched ~ ' ' ~ tstr) | trim] %}
+                {% endfor %}
+                設定中のアラームは{{ active | length }}件です。{{ ns.parts | join('、') }}、です。
+              {% endif %}
+mode: single

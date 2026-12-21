@@ -1,0 +1,20 @@
+language: "ja"
+intents:
+  HassGetCurrentTime:
+    data:
+      - sentences:
+          - "(今|いま)[は|の]何時[に|ですか|だっけ][、]"
+          - "(今|いま)[の]時間[は|を|を教えて|教えて|ですか][、]"
+          - "現在[の]時刻[は|を|を教えて|教えて|ですか][、]"
+          - "時間[を]教えて[、]"
+responses:
+  intents:
+    HassGetCurrentTime:
+      default: >-
+        {% set h = slots.time.hour %}
+        {% set m = slots.time.minute %}
+        {% if h < 12 %}
+          午前{{ h }}時{{ m }}分です
+        {% else %}
+          午後{{ h - 12 if h > 12 else 12 }}時{{ m }}分です
+        {% endif %}

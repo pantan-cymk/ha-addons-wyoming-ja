@@ -1,0 +1,120 @@
+# 音声サテライトが聞き取り中（listening）になったとき、再生中のメディアを一時停止＆ミュートし、
+# 応答完了後（idle）に自動再開するオートメーション（「一時停止して」等の発話時は再開しない）
+#
+# 使い方:
+#   Home Assistant の「設定」→「オートメーションとシーン」→「オートメーションを作成」
+#   → 右上「⋮」→「YAMLで編集」にこの内容を貼り付けて保存してください。
+#
+# 書き換えポイント（必須）:
+#   1. `triggers` の `entity_id` と `target_sats` のリストを、ご自身の Assist Satellite
+#      エンティティ ID（`assist_satellite.*`）に書き換えてください。
+#   2. 自動停止の対象外にしたいメディアプレイヤー（例: Spotify Connect のメインアカウント等）が
+#      あれば、`exclude_players` に追加してください。
+#
+# 補足:
+#   Music Assistant で再生中の場合、配下のサテライト側 media_player を二重操作しないよう
+#   自動で除外する処理が入っています。
+
+alias: 音声入力中は再生中メディアを一時停止して後で再開
+triggers:
+  - trigger: state
+    entity_id:
+      # ▼ ご自身の Assist Satellite エンティティ ID に書き換えてください
+      - assist_satellite.your_satellite_1
+      - assist_satellite.your_satellite_2
+    to: listening
+actions:
+  - variables:
+      # 自動停止の対象外にしたいメディアプレイヤーがあればここに追加
+      exclude_players: []
+      # 例:
+      # exclude_players:
+      #   - media_player.spotify_your_account
+      paused_players: >-
+        {%- set target_sats = [
+          'assist_satellite.your_satellite_1',
+          'assist_satellite.your_satellite_2'
+        ] -%}
+        {%- set ns = namespace(sat_mps=[]) -%}
+        {%- for sat in target_sats -%}
+          {%- set did = device_id(sat) -%}
+          {%- if did -%}
+            {%- set ns.sat_mps = ns.sat_mps + (device_entities(did) | select('match', '^media_player\.') | list) -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set ma_entities =
+          (integration_entities('music_assistant') + integration_entities('mass'))
+          | select('match', '^media_player\.')
+          | list -%}
+        {%- set ma_playing = ma_entities | select('is_state', 'playing') | list -%}
+        {%- set auto_exclude = ns.sat_mps if (ma_playing | length > 0) else [] -%}
+        {{ states.media_player
+          | selectattr('state', 'eq', 'playing')
+          | map(attribute='entity_id')
+          | reject('in', exclude_players)
+          | reject('in', auto_exclude)
+          | list }}
+  - if:
+      - condition: template
+        value_template: '{{ paused_players | length > 0 }}'
+    then:
+      - parallel:
+          - action: media_player.volume_mute
+            target:
+              entity_id: '{{ paused_players }}'
+            data:
+              is_volume_muted: true
+            continue_on_error: true
+          - action: media_player.media_pause
+            target:
+              entity_id: '{{ paused_players }}'
+            continue_on_error: true
+      - wait_template: "{{ is_state(trigger.entity_id, 'idle') }}"
+        timeout: '00:01:00'
+      - delay:
+          milliseconds: 500
+      - variables:
+          sat_did: '{{ device_id(trigger.entity_id) }}'
+          sat_entities: '{{ device_entities(sat_did) if sat_did else [] }}'
+          last_reply_ent: >-
+            {{ sat_entities | select('search', 'last_reply') | first | default('') }}
+          last_heard_ent: >-
+            {{ sat_entities | select('search', 'last_heard') | first | default('') }}
+          last_reply_text: "{{ states(last_reply_ent) if last_reply_ent else '' }}"
+          last_heard_text: "{{ states(last_heard_ent) if last_heard_ent else '' }}"
+          user_wanted_pause: >-
+            {%- set h = last_heard_text | replace(' ', '') | replace('　', '') | replace('。', '') | replace('、', '') -%}
+            {{ ('一時停止しました' in last_reply_text)
+              or ('一時停止' in h)
+              or ('いちいち停止' in h)
+              or ('1位停止' in h)
+              or ('ポーズ' in h)
+              or ('ストップ' in h)
+              or ((('音楽' in h) or ('曲' in h) or ('メディア' in h) or ('プレイヤー' in h) or ('プレーヤー' in h)) and (('停止' in h) or ('止めて' in h)))
+              or (h in ['停止', '停止して', '止めて']) }}
+          resume_players: |-
+            {%- set ns = namespace(res=[]) -%}
+            {%- for p in paused_players -%}
+              {%- if states(p) in ['paused', 'idle'] -%}
+                {%- set ns.res = ns.res + [p] -%}
+              {%- endif -%}
+            {%- endfor -%}
+            {{ ns.res }}
+      - action: media_player.volume_mute
+        target:
+          entity_id: '{{ paused_players }}'
+        data:
+          is_volume_muted: false
+        continue_on_error: true
+      - if:
+          - condition: template
+            value_template: '{{ (not user_wanted_pause) and (resume_players | length > 0) }}'
+        then:
+          - repeat:
+              for_each: '{{ resume_players }}'
+              sequence:
+                - action: media_player.media_play
+                  target:
+                    entity_id: '{{ repeat.item }}'
+                  continue_on_error: true
+mode: single

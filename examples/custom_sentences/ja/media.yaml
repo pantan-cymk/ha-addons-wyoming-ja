@@ -1,0 +1,142 @@
+language: "ja"
+expansion_rules:
+  media_noun: "(音楽|曲|メディア|再生)"
+  player_word: "(プレイヤー|プレーヤー)"
+  pause_verb: "((一時停止|停止|ポーズ|ストップ)[して|した|している]|止めて|1位停止[して]|いちいち停止[して]|一定[して])"
+  play_verb: "((再開|再生)[して]|再生せよ|続けて)"
+
+intents:
+  HassMediaPause:
+    data:
+      - sentences:
+          - "(一時停止|停止|ポーズ|ストップ|1位停止|いちいち停止)[して|した|している][、]"
+          - "<media_noun>[を]<pause_verb>[、]"
+          - "<player_word>[の(音楽|曲|メディア|再生)][を]<pause_verb>[、]"
+        requires_context:
+          area:
+            slot: true
+      - sentences:
+          - "{area}の(音楽|曲|メディア|再生)[を]<pause_verb>[、]"
+          - "{area}[を]<pause_verb>[、]"
+      - sentences:
+          - "{name}の(音楽|曲|メディア|再生)[を]<pause_verb>[、]"
+          - "{name}[を]<pause_verb>[、]"
+        requires_context:
+          domain: media_player
+
+  HassMediaUnpause:
+    data:
+      - sentences:
+          - "[(音楽|曲|メディア|再生)を](再開[して]|続けて)[、]"
+          - "<media_noun>[を](再生[して]|再生せよ)[、]"
+          - "<player_word>[の(音楽|曲|メディア|再生)][を]<play_verb>[、]"
+        requires_context:
+          area:
+            slot: true
+      - sentences:
+          - "{area}の(音楽|曲|メディア|再生)[を]<play_verb>[、]"
+          - "{area}[を]<play_verb>[、]"
+      - sentences:
+          - "{name}の(音楽|曲|メディア|再生)[を]<play_verb>[、]"
+          - "{name}[を]<play_verb>[、]"
+        requires_context:
+          domain: media_player
+
+  HassMediaNext:
+    data:
+      - sentences:
+          - "次の曲[、]"
+          - "(次の曲|次)(へ|に|に進んで|へ進んで|に行って|へ行って|スキップ|スキップして)[、]"
+          - "[この]曲[を](スキップ[して]|飛ばして)[、]"
+        requires_context:
+          area:
+            slot: true
+      - sentences:
+          - "{area}[の](次の曲|曲をスキップ[して]|曲を飛ばして)[、]"
+      - sentences:
+          - "{name}[の](次の曲|曲をスキップ[して]|曲を飛ばして)[、]"
+        requires_context:
+          domain: media_player
+
+  HassMediaPrevious:
+    data:
+      - sentences:
+          - "前の曲[、]"
+          - "(前の曲|前)(へ|に|に戻って|へ戻って|に戻して|へ戻して)[、]"
+        requires_context:
+          area:
+            slot: true
+      - sentences:
+          - "{area}[の](前の曲|前の曲に戻して)[、]"
+      - sentences:
+          - "{name}[の](前の曲|前の曲に戻して)[、]"
+        requires_context:
+          domain: media_player
+
+  HassSetVolume:
+    data:
+      - sentences:
+          - "(音量|ボリューム)[を]{volume_level}[%|パーセント][に](して|設定して|変更して)[、]"
+          - "(音量|ボリューム){volume_level}[%|パーセント][、]"
+        requires_context:
+          area:
+            slot: true
+      - sentences:
+          - "{area}の(音量|ボリューム)[を]{volume_level}[%|パーセント][に](して|設定して|変更して)[、]"
+      - sentences:
+          - "{name}の(音量|ボリューム)[を]{volume_level}[%|パーセント][に](して|設定して|変更して)[、]"
+        requires_context:
+          domain: media_player
+
+  HassSetVolumeRelative:
+    data:
+      - sentences:
+          - "(音量|ボリューム)[を](上げて|大きくして|アップ[して])[、]"
+          - "(もう少し|ちょっと)大きくして[、]"
+        slots:
+          volume_step: "up"
+        requires_context:
+          area:
+            slot: true
+        response: volume_up
+      - sentences:
+          - "(音量|ボリューム)[を](下げて|小さくして|ダウン[して])[、]"
+          - "(もう少し|ちょっと)小さくして[、]"
+        slots:
+          volume_step: "down"
+        requires_context:
+          area:
+            slot: true
+        response: volume_down
+      - sentences:
+          - "{area}の(音量|ボリューム)[を](上げて|大きくして)[、]"
+        slots:
+          volume_step: "up"
+        response: volume_up
+      - sentences:
+          - "{area}の(音量|ボリューム)[を](下げて|小さくして)[、]"
+        slots:
+          volume_step: "down"
+        response: volume_down
+
+lists:
+  volume_level:
+    range:
+      from: 0
+      to: 100
+
+responses:
+  intents:
+    HassMediaPause:
+      default: "一時停止しました。"
+    HassMediaUnpause:
+      default: "再生を再開しました。"
+    HassMediaNext:
+      default: "次の曲に進みました。"
+    HassMediaPrevious:
+      default: "前の曲に戻りました。"
+    HassSetVolume:
+      default: "音量を{{ slots.volume_level }}パーセントにしました。"
+    HassSetVolumeRelative:
+      volume_up: "音量を上げました。"
+      volume_down: "音量を下げました。"

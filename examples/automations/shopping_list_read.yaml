@@ -1,0 +1,36 @@
+# ショッピングリスト（To-do リスト）の未完了項目を音声で読み上げるオートメーション
+#
+# 使い方:
+#   Home Assistant の「設定」→「オートメーションとシーン」→「オートメーションを作成」
+#   → 右上「⋮」→「YAMLで編集」にこの内容を貼り付けて保存してください。
+#
+# 書き換えポイント:
+#   - 標準の「ショッピングリスト」以外の To-do リストを使う場合は、
+#     下の `todo.shopping_list`（2箇所）をご自身のエンティティ ID に変更してください。
+
+alias: ショッピングリストを読み上げ
+triggers:
+  - trigger: conversation
+    command:
+      - '[あと[は]](ショッピングリスト|買い物リスト)[の](中身|内容|項目|アイテム)[は|を|を教えて|教えて|を読んで|読んで|を読み上げて|読み上げて|を確認して|確認して][、]'
+      - '[あと[は]](ショッピングリスト|買い物リスト)[を](読んで|読み上げて|教えて|確認して)[、]'
+      - (ショッピングリスト|買い物リスト)に何[が](ある|入ってる|入っている)[の|か教えて][、]
+actions:
+  - action: todo.get_items
+    target:
+      entity_id: todo.shopping_list
+    data:
+      status: needs_action
+    response_variable: list_result
+  - variables:
+      items: >-
+        {{ list_result.get('todo.shopping_list', {}).get('items', []) |
+        map(attribute='summary') | list }}
+  - if:
+      - condition: template
+        value_template: '{{ items | length > 0 }}'
+    then:
+      - set_conversation_response: ショッピングリストには{{ items | length }}件入っています。{{ items | join('、') }}、です。
+    else:
+      - set_conversation_response: ショッピングリストに未完了の項目はありません。
+mode: single

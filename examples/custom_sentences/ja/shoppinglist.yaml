@@ -1,0 +1,32 @@
+language: "ja"
+intents:
+  HassListAddItem:
+    data:
+      - sentences:
+          - "{name}に{item}を((追加|登録)[して|した|してる|します]|入れて|足して)[、]"
+          - "{item}を{name}に((追加|登録)[して|した|してる|します]|入れて|足して)[、]"
+        requires_context:
+          domain: todo
+  HassListCompleteItem:
+    data:
+      - sentences:
+          - "{name}の{item}を((完了|チェック|済|済み)にして|買った|終わった|済んだ)[、]"
+        requires_context:
+          domain: todo
+  HassListRemoveItem:
+    data:
+      - sentences:
+          - "{name}(から|の){item}を((削除|消去)[して|します]|消して)[、]"
+        requires_context:
+          domain: todo
+lists:
+  item:
+    wildcard: true
+responses:
+  intents:
+    HassListAddItem:
+      default: "{{ slots.name }}に{{ slots.item }}を追加しました。"
+    HassListCompleteItem:
+      default: "{{ slots.name }}の{{ slots.item }}を完了にしました。"
+    HassListRemoveItem:
+      default: "{{ slots.name }}から{{ slots.item }}を削除しました。"

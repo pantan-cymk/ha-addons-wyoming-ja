@@ -1,0 +1,100 @@
+language: "ja"
+expansion_rules:
+  timer_tail: "([の]タイマー[を]((セット|設定|開始|スタート)[して]|かけて)|[の]タイマー|[を](計って|測って|はかって))[、]"
+  timer_after: "([に|で]((セット|設定|開始|スタート)[して]|かけて)|[に](して|すると)|[に|で]リセット[して])[、]"
+
+intents:
+  HassStartTimer:
+    data:
+      - sentences:
+          - "{hours}時間{minutes}分{seconds}秒<timer_tail>"
+          - "{hours}時間{minutes}分<timer_tail>"
+          - "{minutes}分{seconds}秒<timer_tail>"
+          - "{hours}時間<timer_tail>"
+          - "{minutes}分<timer_tail>"
+          - "{seconds}秒<timer_tail>"
+          - "[この]タイマー[を]{hours}時間{minutes}分{seconds}秒<timer_after>"
+          - "[この]タイマー[を]{hours}時間{minutes}分<timer_after>"
+          - "[この]タイマー[を]{minutes}分{seconds}秒<timer_after>"
+          - "[この]タイマー[を]{hours}時間<timer_after>"
+          - "[この]タイマー[を]{minutes}分<timer_after>"
+          - "[この]タイマー[を]{seconds}秒<timer_after>"
+      - sentences:
+          - "{hours}時間半<timer_tail>"
+          - "タイマー[を]{hours}時間半<timer_after>"
+        slots:
+          minutes: 30
+      - sentences:
+          - "{minutes}分半<timer_tail>"
+          - "タイマー[を]{minutes}分半<timer_after>"
+        slots:
+          seconds: 30
+
+  HassCancelTimer:
+    data:
+      - sentences:
+          - "[この](タイマー|たいま)[を|も]((キャンセル|中止)[して|してる]|取り消し[て|して|してる]|消して|止めて)[、]"
+
+  HassTimerStatus:
+    data:
+      - sentences:
+          - "[この]タイマー(の|は|を)(経過|経過時間|残り|残り時間|状態|状況|確認)[は|も|を教えて|教えて|を確認して|確認して|して][、]"
+          - "タイマー(経過|経過時間|残り|残り時間|状態|状況|確認)[は|も|を教えて|教えて|を確認して|確認して|して][、]"
+          - "[あと](残り|残り時間)[は|も|を教えて|教えて|を確認して|確認して][、]"
+          - "(今|今から)[、](残り|残り時間)[は|も|を教えて|教えて|を確認して|確認して|はどう|はどんな感じ][、]"
+          - "[この]タイマー[は|の](あとどのくらい|あとどれくらい|今どのくらい|今どれくらい|あと何分|あと何秒|何分|何秒)[経った|たった|経過した|残ってる|残っている][ですか|の|んですか][、]"
+          - "(今|現在)[、](あとどのくらい|あとどれくらい|どのくらい|どれくらい)[経った|たった|経過した|残ってる|残っている][ですか|の|んですか][、]"
+          - "(あとどのくらい|あとどれくらい|どのくらい|どれくらい|あと何分|あと何秒)[経った|たった|経過した|残ってる|残っている][ですか|の|んですか][、]"
+lists:
+  hours:
+    range:
+      from: 1
+      to: 24
+  minutes:
+    range:
+      from: 1
+      to: 120
+  seconds:
+    range:
+      from: 1
+      to: 120
+
+responses:
+  intents:
+    HassStartTimer:
+      default: >-
+        {% set h = slots.hours | string | trim if slots.hours is defined and slots.hours is not none else '' %}
+        {% set m = slots.minutes | string | trim if slots.minutes is defined and slots.minutes is not none else '' %}
+        {% set s = slots.seconds | string | trim if slots.seconds is defined and slots.seconds is not none else '' %}
+        {{ (h ~ '時間' if h not in ['', '0', 'None'] else '') ~ (m ~ '分' if m not in ['', '0', 'None'] else '') ~ (s ~ '秒' if s not in ['', '0', 'None'] else '') }}のタイマーをセットしました。
+    HassCancelTimer:
+      default: "タイマーをキャンセルしました。"
+    HassTimerStatus:
+      default: >-
+        {% set active_timers = slots.timers | selectattr('is_active') | list %}
+        {% if active_timers | length == 0 %}
+          {% if slots.timers | length > 0 %}
+            一時停止中のタイマーが{{ slots.timers | length }}件あります。
+          {% else %}
+            動いているタイマーはありません。
+          {% endif %}
+        {% else %}
+          {% set sorted_timers = active_timers | sort(attribute='total_seconds_left') %}
+          {% set t = sorted_timers[0] %}
+          {% set start_sec = (t.start_hours | int(0)) * 3600 + (t.start_minutes | int(0)) * 60 + (t.start_seconds | int(0)) %}
+          {% set left_sec = t.total_seconds_left | int(0) %}
+          {% set elapsed_sec = [start_sec - left_sec, 0] | max %}
+          {% set eh = elapsed_sec // 3600 %}
+          {% set em = (elapsed_sec % 3600) // 60 %}
+          {% set es = elapsed_sec % 60 %}
+          {% set lh = left_sec // 3600 %}
+          {% set lm = (left_sec % 3600) // 60 %}
+          {% set ls = left_sec % 60 %}
+          {% set elapsed_str = ((eh ~ '時間' if eh > 0 else '') ~ (em ~ '分' if em > 0 else '') ~ (es ~ '秒' if es > 0 else '')) or '0秒' %}
+          {% set left_str = ((lh ~ '時間' if lh > 0 else '') ~ (lm ~ '分' if lm > 0 else '') ~ (ls ~ '秒' if ls > 0 else '')) or '0秒' %}
+          {% if active_timers | length > 1 %}
+            タイマーは{{ active_timers | length }}件動いています。一番近いタイマーは{{ elapsed_str }}経過しています。残りは{{ left_str }}です。
+          {% else %}
+            {{ elapsed_str }}経過しています。残りは{{ left_str }}です。
+          {% endif %}
+        {% endif %}

@@ -1,0 +1,14 @@
+language: "ja"
+intents:
+  HassBroadcast:
+    data:
+      - sentences:
+          - "{message}(と|って)(アナウンス|一斉アナウンス|ブロードキャスト|放送)[して][、]"
+          - "(みんな|全員)に{message}(と|って)(伝えて|言って|アナウンスして|知らせて)[、]"
+lists:
+  message:
+    wildcard: true
+responses:
+  intents:
+    HassBroadcast:
+      default: "アナウンスしました。"

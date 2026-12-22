@@ -27,21 +27,29 @@ configuration:
     name: テキスト正規化（第1層）
     description: >-
       全角英数字の半角化（NFKC）と、句読点・記号・日本語周辺スペースの除去を行います。
-  strip_leading_fillers:
-    name: 語頭フィラー除去（第2層）
+  sudachi_filler:
+    name: SudachiPy 品詞フィラー除去
     description: >-
-      発話の先頭にある言い淀み（leading_fillers に登録された語句）を取り除きます。
+      SudachiPy（small辞書）の品詞情報を使い、文頭・文中のフィラー（「えーと」「あのー」等）を安全に除去します。
+  sudachi_reading_fix:
+    name: SudachiPy 読みベース自動補正
+    description: >-
+      /share/kanaria-stt/hotwords.txt の登録語とカタカナ読みが一致する同音誤変換（例: 大麻→タイマー、人官→人感）を軽量に自動補正します。
+  strip_leading_fillers:
+    name: 補助ルールによる語頭フィラー除去（第2層）
+    description: >-
+      SudachiPy で拾われない独自の語頭フィラーを leading_fillers のルールで補助的に除去します。
   leading_fillers:
     name: 語頭フィラー一覧
     description: >-
-      除去対象とする語頭フィラーのリスト。末尾に「、」を付けた項目や1文字の項目は、直後に読点やスペースがある場合のみ除去されます（増減はYAML編集から行います）。
+      補助的に除去対象とする語頭フィラーのリスト。末尾に「、」を付けた項目や1文字の項目は直後に読点やスペースがある場合のみ除去されます。
   replacements:
     name: 置換ルール（第3層）
     description: >-
-      「変換前 => 変換後」形式で誤認識を補正します。先頭に「re:」を付けると正規表現も使えます（/share/kanaria-stt/replace.tsv との併用可）。
+      「変換前 => 変換後」形式で誤認識を補正します。先頭に「re:」を付けると正規表現も使えます（/share/kanaria-stt/replace.tsv は再起動なしで自動反映）。
   debug:
     name: デバッグログ
     description: >-
-      詳細なデバッグログを出力します。
+      詳細なデバッグログ（SudachiPy の除去・補正内訳と処理時間を含む）を出力します。
 network:
   10300/tcp: Wyoming Protocol（通常は空欄のままで自動検出されます）

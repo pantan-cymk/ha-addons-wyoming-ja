@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- `SudachiPy`（`0.7.0`）+ `sudachidict-small`（`20261015`）を組み込み、品詞ベースのフィラー除去（`sudachi_filler`：文頭・文中対応、「おっと」「あの電気」等の誤削除防止）を追加
+- `/share/kanaria-stt/hotwords.txt` のカタカナ読み完全一致による軽量自動補正（`sudachi_reading_fix`：例 `大麻`→`タイマー`、`人官`→`人感`）を追加
+- `/share/kanaria-stt/replace.tsv` の自動ホットリロードに対応（再起動なしで反映）
+- 既定 `leading_fillers` の `"おっ"` / `"あっ"` を読点条件付き（`"おっ、"` / `"あっ、"`）へ修正
+
 ## 0.3.1
 
 - コンテナ `HEALTHCHECK`（Wyoming `describe` 応答確認）を追加

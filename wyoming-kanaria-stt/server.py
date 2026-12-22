@@ -1,4 +1,4 @@
-"""Home Assistant local add-on: Tuned Wyoming Protocol STT server for Kanaria v1.0.
+"""Home Assistant add-on: Tuned Wyoming Protocol STT server for Kanaria v1.0.
 
 Features:
 - Dual backend: C++ sherpa-onnx (fast, in-memory, hotwords support) with automatic
@@ -6,14 +6,19 @@ Features:
 - Adaptive leading/trailing silence trimming + Parapper-style padding (250 ms silence
   + 10 ms fade-in/out) to cut encoder time on padded Echo clips.
 - Post-STT Japanese text cleansing (configurable via add-on options):
-  * Layer 2: Leading filler removal (explicitly configured via YAML list).
+  * SudachiPy morphological filler removal (handles both leading and mid-sentence fillers
+    safely using POS tags without mangling words like "おっと" or "あの電気").
+  * SudachiPy lightweight reading-based hotword auto-correction (exact Katakana reading
+    match against /share/kanaria-stt/hotwords.txt, e.g., 大麻 -> タイマー, 人官 -> 人感).
+  * Layer 2: Leading filler rules (supplementary YAML list).
   * Layer 1: Mechanical normalization (NFKC, punctuation/whitespace cleanup).
-  * Layer 3: Phrase replacement dictionary (YAML list + optional /share/kanaria-stt/replace.tsv).
+  * Layer 3: Phrase replacement dictionary (YAML list + hot-reloaded /share/kanaria-stt/replace.tsv).
 - Optional Japanese hotwords boosting via /share/kanaria-stt/hotwords.txt (when using
   backend=sherpa and search=beam).
 """
 
 from __future__ import annotations
+
 
 def _run_healthcheck(port: int = 10300, expected: bytes = b"kanaria") -> int:
     """Lightweight Wyoming Describe healthcheck executed before heavy imports."""
@@ -42,15 +47,16 @@ if "--healthcheck" in __import__("sys").argv[1:]:
 
 import asyncio
 import contextlib
-import signal
 import inspect
 import json
 import logging
 import os
 import re
+import signal
 import socket
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.request
@@ -95,13 +101,61 @@ DEFAULT_LEADING_FILLERS = [
     "うーん",
     "うーんと",
     "んー",
-    "おっ",
-    "あっ",
+    "おっ、",
+    "あっ、",
     "お、",
     "あ、",
     "え、",
     "あの、",
 ]
+
+# Greetings & command interjections that must NEVER be stripped by Sudachi filler removal
+_SUDACHI_PROTECTED_TOKENS = frozenset({
+    "おはよう",
+    "おはようございます",
+    "おやすみ",
+    "おやすみなさい",
+    "こんにちは",
+    "こんばんは",
+    "ありがとう",
+    "ありがとうございます",
+    "はい",
+    "いいえ",
+    "うん",
+    "ううん",
+    "どうぞ",
+    "すみません",
+    "ごめんなさい",
+    "ストップ",
+    "キャンセル",
+    "スキップ",
+    "スヌーズ",
+    "ポーズ",
+    "おっと",
+})
+
+# Short hesitation interjections sometimes tagged as (感動詞, 一般) instead of (感動詞, フィラー)
+_SUDACHI_HESITATION_INTERJECTIONS = frozenset({
+    "あっ",
+    "あー",
+    "あぁ",
+    "ああ",
+    "おっ",
+    "おー",
+    "えっ",
+    "えー",
+    "えぇ",
+    "えーと",
+    "えっと",
+    "えーっと",
+    "あのー",
+    "あのう",
+    "うーん",
+    "うーんと",
+    "んー",
+    "んっ",
+    "ん",
+})
 
 # Punctuation/symbols to strip in Layer 1 (preserves decimal points between digits)
 _RE_PUNCT_STRIP = re.compile(r"[。、，？！?!…・「」『』【】（）()\[\]\"'`]+")
@@ -110,6 +164,8 @@ _RE_NON_NUM_COMMA = re.compile(r"(?<!\d),(?!\d)|(?<=\d),(?!\d)|(?<!\d),(?=\d)")
 # Remove spaces adjacent to non-ASCII (Japanese) characters, collapse remaining spaces
 _RE_SPACE_AROUND_JP = re.compile(r"(?<=[^\x00-\x7F])\s+|\s+(?=[^\x00-\x7F])")
 _RE_MULTI_SPACE = re.compile(r"\s+")
+_RE_PURE_KATAKANA = re.compile(r"^[ァ-ヶー]+$")
+_RE_HOTWORD_SCORE = re.compile(r"^(.*?)(?:\s*:?\s*([+-]?\d+(?:\.\d+)?))?\s*$")
 
 
 @dataclass(frozen=True)
@@ -123,10 +179,12 @@ class ReplacementRule:
 @dataclass(frozen=True)
 class TextCleanerConfig:
     normalize_text: bool
+    sudachi_filler: bool
+    sudachi_reading_fix: bool
     strip_leading_fillers: bool
     unconditional_fillers: tuple[str, ...]
     pause_fillers: tuple[str, ...]
-    replacements: tuple[ReplacementRule, ...]
+    base_replacements: tuple[ReplacementRule, ...]
 
 
 def load_options() -> dict:
@@ -139,6 +197,8 @@ def load_options() -> dict:
         "trim_silence": True,
         "hotwords_score": 2.0,
         "normalize_text": True,
+        "sudachi_filler": True,
+        "sudachi_reading_fix": True,
         "strip_leading_fillers": True,
         "leading_fillers": list(DEFAULT_LEADING_FILLERS),
         "replacements": [],
@@ -190,9 +250,306 @@ def parse_replacement_entry(raw_entry: str) -> ReplacementRule | None:
     return ReplacementRule(raw=line, src=src, dst=dst, regex=None)
 
 
+def _hiragana_to_katakana(text: str) -> str:
+    chars = []
+    for ch in text:
+        code = ord(ch)
+        if 0x3041 <= code <= 0x3096:
+            chars.append(chr(code + 0x60))
+        else:
+            chars.append(ch)
+    return "".join(chars)
+
+
+def _normalize_reading_key(reading: str) -> str:
+    """Normalize a Katakana reading for conservative exact-match lookup."""
+    kata = _hiragana_to_katakana(unicodedata.normalize("NFKC", reading)).strip()
+    kata = kata.replace("ー", "").replace(" ", "").replace("\u3000", "")
+    return kata
+
+
+def _parse_hotword_phrases(raw_path: Path) -> list[str]:
+    if not raw_path.exists():
+        return []
+    phrases: list[str] = []
+    seen: set[str] = set()
+    try:
+        for raw_line in raw_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = _RE_HOTWORD_SCORE.match(line)
+            phrase = (m.group(1) if m else line).strip().rstrip(":").strip()
+            compact = "".join(phrase.split())
+            if compact and compact not in seen:
+                seen.add(compact)
+                phrases.append(compact)
+    except Exception as err:
+        _LOGGER.warning("Failed to read hotwords from %s: %s", raw_path, err)
+    return phrases
+
+
+class HotReloadReplaceRules:
+    """Watches /share/kanaria-stt/replace.tsv and reloads automatically when updated."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._sig: tuple[int, int] | None = None
+        self._rules: tuple[ReplacementRule, ...] = ()
+
+    def get_rules(self) -> tuple[ReplacementRule, ...]:
+        try:
+            st = self.path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            if self._sig is not None:
+                self._sig = None
+                self._rules = ()
+            return ()
+
+        if sig != self._sig:
+            parsed_rules: list[ReplacementRule] = []
+            try:
+                for line in self.path.read_text(encoding="utf-8").splitlines():
+                    rule = parse_replacement_entry(line)
+                    if rule is not None:
+                        parsed_rules.append(rule)
+                self._sig = sig
+                self._rules = tuple(parsed_rules)
+                _LOGGER.info(
+                    "Loaded %d replacement rules from %s",
+                    len(self._rules),
+                    self.path,
+                )
+            except OSError as err:
+                _LOGGER.warning("Failed to read %s: %s", self.path, err)
+        return self._rules
+
+
+class SudachiPostProcessor:
+    """Lightweight SudachiPy (small) morphological filler remover & conservative reading fixer."""
+
+    def __init__(
+        self,
+        enable_filler: bool,
+        enable_reading_fix: bool,
+        hotwords_path: Path = HOTWORDS_SHARE_PATH,
+    ) -> None:
+        self.enable_filler = enable_filler
+        self.enable_reading_fix = enable_reading_fix
+        self.hotwords_path = hotwords_path
+        self.available = False
+        self._tokenizer = None
+        self._split_mode = None
+        self._lock = threading.Lock()
+        self._hotwords_sig: tuple[int, int] | None = None
+        self._reading_map: dict[str, str] = {}
+
+        if not (enable_filler or enable_reading_fix):
+            return
+
+        t0 = time.monotonic()
+        try:
+            import sudachipy
+
+            dict_obj = sudachipy.Dictionary(dict="small")
+            if hasattr(dict_obj, "tokenizer"):
+                self._tokenizer = dict_obj.tokenizer()
+            else:
+                self._tokenizer = dict_obj.create()
+
+            if hasattr(sudachipy, "SplitMode"):
+                self._split_mode = sudachipy.SplitMode.C
+            elif hasattr(sudachipy, "Tokenizer") and hasattr(sudachipy.Tokenizer, "SplitMode"):
+                self._split_mode = sudachipy.Tokenizer.SplitMode.C
+            else:
+                self._split_mode = None
+
+            self.available = True
+            if self.enable_reading_fix:
+                self._refresh_reading_map_locked()
+            _LOGGER.info(
+                "SudachiPy (small) ready in %.0fms (filler=%s, reading_fix=%s, reading_targets=%d)",
+                (time.monotonic() - t0) * 1000.0,
+                self.enable_filler,
+                self.enable_reading_fix,
+                len(self._reading_map),
+            )
+        except Exception as err:
+            _LOGGER.warning(
+                "SudachiPy unavailable (%s); continuing with rule-based cleansing only.",
+                err,
+            )
+            self.available = False
+
+    @property
+    def reading_target_count(self) -> int:
+        return len(self._reading_map)
+
+    def _tokenize_locked(self, text: str):
+        assert self._tokenizer is not None
+        if self._split_mode is not None:
+            return self._tokenizer.tokenize(text, self._split_mode)
+        return self._tokenizer.tokenize(text)
+
+    def _morpheme_reading(self, m) -> str:
+        reading = ""
+        try:
+            reading = m.reading_form() or ""
+        except Exception:
+            reading = ""
+        if not reading or reading == "*":
+            reading = _hiragana_to_katakana(m.surface())
+        return reading
+
+    def _refresh_reading_map_locked(self) -> None:
+        if not (self.available and self.enable_reading_fix):
+            return
+        try:
+            st = self.hotwords_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            if self._hotwords_sig is not None:
+                self._hotwords_sig = None
+                self._reading_map = {}
+            return
+
+        if sig == self._hotwords_sig:
+            return
+
+        phrases = _parse_hotword_phrases(self.hotwords_path)
+        new_map: dict[str, str] = {}
+        for phrase in phrases:
+            morphemes = self._tokenize_locked(phrase)
+            raw_reading = "".join(self._morpheme_reading(m) for m in morphemes)
+            key = _normalize_reading_key(raw_reading)
+            # Conservative guardrails: at least 3 Katakana chars, pure Katakana only
+            if len(key) < 3 or not _RE_PURE_KATAKANA.match(key):
+                continue
+            if key not in new_map:
+                new_map[key] = phrase
+
+        self._hotwords_sig = sig
+        self._reading_map = new_map
+        _LOGGER.debug(
+            "Sudachi reading-fix table loaded (%d entries from %s)",
+            len(self._reading_map),
+            self.hotwords_path,
+        )
+
+    @staticmethod
+    def _is_filler_morpheme(surface: str, normalized: str, pos: tuple[str, ...]) -> bool:
+        if not pos:
+            return False
+        if surface in _SUDACHI_PROTECTED_TOKENS or normalized in _SUDACHI_PROTECTED_TOKENS:
+            return False
+
+        pos0 = pos[0] if len(pos) > 0 else ""
+        pos1 = pos[1] if len(pos) > 1 else ""
+
+        # Primary: UniDic/Sudachi explicit filler POS tag (safe anywhere in sentence)
+        if pos0 == "感動詞" and pos1 == "フィラー":
+            return True
+
+        # Secondary: Short hesitation exclamations tagged as (感動詞, 一般)
+        if pos0 == "感動詞" and (
+            surface in _SUDACHI_HESITATION_INTERJECTIONS
+            or normalized in _SUDACHI_HESITATION_INTERJECTIONS
+        ):
+            return True
+
+        return False
+
+    def process(self, text: str) -> str:
+        if not text or not self.available:
+            return text
+
+        t0 = time.monotonic()
+        with self._lock:
+            if self.enable_reading_fix:
+                self._refresh_reading_map_locked()
+
+            morphemes = list(self._tokenize_locked(text))
+            if not morphemes:
+                return text
+
+            dropped_fillers: list[str] = []
+            kept: list[tuple[str, str, tuple[str, ...]]] = []
+
+            if self.enable_filler:
+                just_dropped = False
+                for m in morphemes:
+                    surf = m.surface()
+                    norm = m.normalized_form() if hasattr(m, "normalized_form") else surf
+                    pos = tuple(m.part_of_speech())
+                    if self._is_filler_morpheme(surf, norm, pos):
+                        dropped_fillers.append(surf)
+                        just_dropped = True
+                        continue
+                    # Drop immediately trailing prolongation/comma left dangling by a removed filler
+                    if just_dropped and surf in ("ー", "、", ",", "…", " ", "\u3000"):
+                        continue
+                    just_dropped = False
+                    kept.append((surf, self._morpheme_reading(m), pos))
+            else:
+                for m in morphemes:
+                    kept.append((m.surface(), self._morpheme_reading(m), tuple(m.part_of_speech())))
+
+            # Conservative O(N) reading-based hotword exact match (1..3 morpheme span)
+            reading_fixes: list[str] = []
+            if self.enable_reading_fix and self._reading_map and kept:
+                out_surfaces: list[str] = []
+                n = len(kept)
+                i = 0
+                while i < n:
+                    surf_i, _, pos_i = kept[i]
+                    pos0 = pos_i[0] if pos_i else ""
+                    matched_span = 0
+                    replacement_word = ""
+
+                    if pos0 not in ("助詞", "助動詞", "補助記号", "記号", "空白"):
+                        max_span = min(3, n - i)
+                        for span in range(max_span, 0, -1):
+                            last_pos0 = kept[i + span - 1][2][0] if kept[i + span - 1][2] else ""
+                            if span > 1 and last_pos0 in ("補助記号", "記号", "空白"):
+                                continue
+                            span_surf = "".join(kept[k][0] for k in range(i, i + span))
+                            span_read = "".join(kept[k][1] for k in range(i, i + span))
+                            key = _normalize_reading_key(span_read)
+                            if len(key) >= 3 and key in self._reading_map:
+                                canonical = self._reading_map[key]
+                                if span_surf != canonical:
+                                    matched_span = span
+                                    replacement_word = canonical
+                                    reading_fixes.append(f"{span_surf}->{canonical}")
+                                break
+
+                    if matched_span > 0:
+                        out_surfaces.append(replacement_word)
+                        i += matched_span
+                    else:
+                        out_surfaces.append(surf_i)
+                        i += 1
+                result = "".join(out_surfaces)
+            else:
+                result = "".join(item[0] for item in kept)
+
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        if dropped_fillers or reading_fixes:
+            _LOGGER.debug(
+                "Sudachi post-process in %.2fms: dropped_fillers=%s, reading_fixes=%s",
+                elapsed_ms,
+                dropped_fillers,
+                reading_fixes,
+            )
+        return result
+
+
 def build_text_cleaner_config(opts: dict) -> TextCleanerConfig:
-    """Build normalized filler lists and replacement rules from options + /share TSV."""
+    """Build normalized filler lists and base replacement rules from add-on options."""
     normalize_text = bool(opts.get("normalize_text", True))
+    sudachi_filler = bool(opts.get("sudachi_filler", True))
+    sudachi_reading_fix = bool(opts.get("sudachi_reading_fix", True))
     strip_leading_fillers = bool(opts.get("strip_leading_fillers", True))
 
     raw_fillers = opts.get("leading_fillers", DEFAULT_LEADING_FILLERS)
@@ -233,34 +590,27 @@ def build_text_cleaner_config(opts: dict) -> TextCleanerConfig:
         if parsed is not None:
             rules.append(parsed)
 
-    if REPLACE_SHARE_PATH.exists():
-        file_count = 0
-        try:
-            for line in REPLACE_SHARE_PATH.read_text(encoding="utf-8").splitlines():
-                parsed = parse_replacement_entry(line)
-                if parsed is not None:
-                    rules.append(parsed)
-                    file_count += 1
-            if file_count > 0:
-                _LOGGER.info(
-                    "Loaded %d replacement rules from %s",
-                    file_count,
-                    REPLACE_SHARE_PATH,
-                )
-        except Exception as err:
-            _LOGGER.warning("Failed to read %s: %s", REPLACE_SHARE_PATH, err)
-
     return TextCleanerConfig(
         normalize_text=normalize_text,
+        sudachi_filler=sudachi_filler,
+        sudachi_reading_fix=sudachi_reading_fix,
         strip_leading_fillers=strip_leading_fillers,
         unconditional_fillers=tuple(unconditional),
         pause_fillers=tuple(pause_required),
-        replacements=tuple(rules),
+        base_replacements=tuple(rules),
     )
 
 
-def clean_transcript(text: str, cfg: TextCleanerConfig) -> str:
-    """Apply Japanese post-STT cleansing (Layer 2 fillers -> Layer 1 norm -> Layer 3 replace)."""
+def clean_transcript(
+    text: str,
+    cfg: TextCleanerConfig,
+    sudachi: SudachiPostProcessor | None = None,
+    replace_watcher: HotReloadReplaceRules | None = None,
+) -> str:
+    """Apply Japanese post-STT cleansing:
+    NFKC -> Sudachi (POS fillers + reading fix) -> Layer 2 leading fillers
+    -> Layer 1 punctuation/space norm -> Layer 3 replacement dictionary.
+    """
     s = text.strip()
     if not s:
         return ""
@@ -268,7 +618,14 @@ def clean_transcript(text: str, cfg: TextCleanerConfig) -> str:
     if cfg.normalize_text:
         s = unicodedata.normalize("NFKC", s)
 
-    # Layer 2: Leading filler removal BEFORE stripping commas/spaces
+    # Sudachi morphological filler removal & conservative reading-based hotword fix
+    # Run BEFORE punctuation removal so POS tagging can leverage commas/periods
+    if sudachi is not None and sudachi.available:
+        s = sudachi.process(s).strip()
+        if not s:
+            return ""
+
+    # Layer 2: Supplementary leading filler removal BEFORE stripping commas/spaces
     if cfg.strip_leading_fillers and (cfg.unconditional_fillers or cfg.pause_fillers):
         for _ in range(3):
             changed = False
@@ -303,14 +660,18 @@ def clean_transcript(text: str, cfg: TextCleanerConfig) -> str:
         s = _RE_SPACE_AROUND_JP.sub("", s)
         s = _RE_MULTI_SPACE.sub(" ", s).strip()
 
-    # Layer 3: User replacement dictionary
-    if cfg.replacements and s:
-        for rule in cfg.replacements:
-            if rule.regex is not None:
-                s = rule.regex.sub(rule.dst, s)
-            else:
-                s = s.replace(rule.src, rule.dst)
-        s = s.strip()
+    # Layer 3: User replacement dictionary (YAML + hot-reloaded /share/kanaria-stt/replace.tsv)
+    if s:
+        active_rules = list(cfg.base_replacements)
+        if replace_watcher is not None:
+            active_rules.extend(replace_watcher.get_rules())
+        if active_rules:
+            for rule in active_rules:
+                if rule.regex is not None:
+                    s = rule.regex.sub(rule.dst, s)
+                else:
+                    s = s.replace(rule.src, rule.dst)
+            s = s.strip()
 
     return s
 
@@ -717,6 +1078,8 @@ def build_engine(
     return engine
 
 
+
+
 def transcribe_pcm(
     engine,
     pcm_bytes: bytes,
@@ -725,6 +1088,8 @@ def transcribe_pcm(
     channels: int,
     trim_silence: bool,
     cleaner_cfg: TextCleanerConfig,
+    sudachi: SudachiPostProcessor | None,
+    replace_watcher: HotReloadReplaceRules | None,
 ) -> str:
     """Convert, optionally trim/pad, transcribe, and cleanse Japanese output."""
     raw_samples = pcm_to_16k_mono_float32(pcm_bytes, rate, width, channels)
@@ -743,7 +1108,12 @@ def transcribe_pcm(
     raw_text = engine.recognize(samples)
     elapsed_ms = (time.monotonic() - t0) * 1000.0
 
-    cleaned = clean_transcript(raw_text, cleaner_cfg)
+    cleaned = clean_transcript(
+        raw_text,
+        cleaner_cfg,
+        sudachi=sudachi,
+        replace_watcher=replace_watcher,
+    )
     if cleaned != raw_text:
         _LOGGER.info(
             "Transcribed %.2fs -> %.2fs audio in %.0fms [%s]: raw=%r -> clean=%r",
@@ -817,6 +1187,8 @@ class KanariaSttEventHandler(AsyncEventHandler):
         infer_lock: asyncio.Lock,
         trim_silence: bool,
         cleaner_cfg: TextCleanerConfig,
+        sudachi: SudachiPostProcessor | None,
+        replace_watcher: HotReloadReplaceRules | None,
         *args,
         **kwargs,
     ) -> None:
@@ -826,6 +1198,8 @@ class KanariaSttEventHandler(AsyncEventHandler):
         self.infer_lock = infer_lock
         self.trim_silence = trim_silence
         self.cleaner_cfg = cleaner_cfg
+        self.sudachi = sudachi
+        self.replace_watcher = replace_watcher
 
         self._audio = bytearray()
         self._rate = TARGET_RATE
@@ -881,6 +1255,8 @@ class KanariaSttEventHandler(AsyncEventHandler):
                         channels,
                         self.trim_silence,
                         self.cleaner_cfg,
+                        self.sudachi,
+                        self.replace_watcher,
                     )
             except Exception:
                 _LOGGER.exception("Transcription failed")
@@ -922,6 +1298,15 @@ async def main() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     cleaner_cfg = build_text_cleaner_config(opts)
+    replace_watcher = HotReloadReplaceRules(REPLACE_SHARE_PATH)
+    initial_file_rules = replace_watcher.get_rules()
+
+    sudachi = SudachiPostProcessor(
+        enable_filler=cleaner_cfg.sudachi_filler,
+        enable_reading_fix=cleaner_cfg.sudachi_reading_fix,
+        hotwords_path=HOTWORDS_SHARE_PATH,
+    )
+
     model_dir = ensure_models(DATA_DIR, encoder)
     hotwords_file = prepare_hotwords_file(
         HOTWORDS_SHARE_PATH,
@@ -974,7 +1359,8 @@ async def main() -> None:
 
     _LOGGER.info(
         "Ready on %s (backend=%s, encoder=%s, search=%s, threads=%d, trim_silence=%s, "
-        "hotwords=%s, normalize=%s, fillers=%d+%d, replacements=%d)",
+        "hotwords=%s, normalize=%s, sudachi=%s[filler=%s,reading_fix=%s,targets=%d], "
+        "fillers=%d+%d, replacements=%d+%d)",
         uri,
         engine.name,
         encoder,
@@ -983,9 +1369,14 @@ async def main() -> None:
         trim_silence,
         bool(hotwords_file and engine.name == "sherpa" and search == "beam"),
         cleaner_cfg.normalize_text,
+        sudachi.available,
+        cleaner_cfg.sudachi_filler,
+        cleaner_cfg.sudachi_reading_fix,
+        sudachi.reading_target_count,
         len(cleaner_cfg.unconditional_fillers) if cleaner_cfg.strip_leading_fillers else 0,
         len(cleaner_cfg.pause_fillers) if cleaner_cfg.strip_leading_fillers else 0,
-        len(cleaner_cfg.replacements),
+        len(cleaner_cfg.base_replacements),
+        len(initial_file_rules),
     )
     run_task = asyncio.create_task(
         server.run(
@@ -996,6 +1387,8 @@ async def main() -> None:
                 infer_lock,
                 trim_silence,
                 cleaner_cfg,
+                sudachi,
+                replace_watcher,
             )
         )
     )

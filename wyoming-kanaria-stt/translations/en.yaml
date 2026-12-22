@@ -27,21 +27,29 @@ configuration:
     name: Normalize text (Layer 1)
     description: >-
       Apply Unicode NFKC normalization and strip Japanese punctuation/symbols and redundant whitespace.
-  strip_leading_fillers:
-    name: Strip leading fillers (Layer 2)
+  sudachi_filler:
+    name: SudachiPy POS filler removal
     description: >-
-      Remove leading hesitation words listed in leading_fillers.
+      Use SudachiPy (small dictionary) POS tags to safely remove leading and mid-sentence fillers without mangling normal words.
+  sudachi_reading_fix:
+    name: SudachiPy reading-based auto-fix
+    description: >-
+      Conservatively auto-correct homophones whose Katakana reading matches 3+ char entries in /share/kanaria-stt/hotwords.txt.
+  strip_leading_fillers:
+    name: Supplementary leading filler removal (Layer 2)
+    description: >-
+      Remove custom leading hesitation words listed in leading_fillers.
   leading_fillers:
     name: Leading fillers list
     description: >-
-      List of leading fillers to strip. Single-character entries or entries ending with a comma only match when followed by a pause/space.
+      List of custom leading fillers to strip. Single-character entries or entries ending with a comma only match when followed by a pause/space.
   replacements:
     name: Replacement rules (Layer 3)
     description: >-
-      Post-STT text replacement rules in 'src => dst' format (prefix with 're:' for regex). Also merges /share/kanaria-stt/replace.tsv if present.
+      Post-STT text replacement rules in 'src => dst' format (prefix with 're:' for regex). Auto-reloads /share/kanaria-stt/replace.tsv without restart.
   debug:
     name: Debug logging
     description: >-
-      Enable verbose debug logging.
+      Enable verbose debug logging (including SudachiPy filler/reading-fix timings).
 network:
   10300/tcp: Wyoming Protocol (leave blank for automatic Supervisor discovery)

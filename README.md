@@ -1,82 +1,91 @@
-# Home Assistant Japanese Wyoming STT Add-ons
+# Home Assistant Add-ons: Wyoming Japanese Voice (Kanaria STT / Haas STT / Chibi TTS)
 
-[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fpantan-cymk%2Fha-addons-wyoming-ja)
+Home Assistant OS（HAOS）上で、**完全ローカル・CPU のみ・低遅延**で日本語音声アシスタント（Assist）を動かすための Wyoming Protocol アドオンリポジトリです。
 
-Home Assistant Assist 向けの**完全ローカル・CPU 動作**に最適化した日本語 Wyoming Protocol 音声認識（STT）アドオン集と、非 LLM（ルールベース）Assist 用の設定サンプル集です。
+Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計で実用的な応答速度を目指して設計しています。
 
-Raspberry Pi 4 などの省電力ボードでも実用的な応答速度と日本語コマンド認識率を両立することを目的にチューニングしています。
+> **English summary:** Local, CPU-only Japanese Speech-to-Text (`Parakeet-Inc/kanaria` v1.0 via `sherpa-onnx` + `SudachiPy`, and `third-intelligence/Haas-ja-v1.5` GGUF via `speech.cpp`) and Text-to-Speech (`simulacra-inc/chibi-tts` + `chibi-yomi`) Wyoming add-ons for Home Assistant OS.
 
----
+> [!NOTE]
+> **ご利用にあたって**
+>
+> 本リポジトリのアドオンは、自宅の Home Assistant 環境（Raspberry Pi 4 8GB / HAOS）向けに **AI の補助を活用しながら作成・動作確認したもの** を、同じような構成を試したい方向けに参考として公開しています。
+>
+> 個人用途をベースにしているため、他環境での動作保証・継続的な更新・個別のサポートは行っておりません。ご利用や改変は自己責任にてお願いいたします。
+>
+> *Note: This is a personal project created with AI assistance and tested only on Raspberry Pi 4 (8GB, HAOS). Provided as-is with no warranty or individual support.*
 
-## 収録アドオン一覧
+## 収録アドオン
 
-| アドオン | バージョン | ベースモデル / ランタイム | 主な特徴 | 対応アーキテクチャ |
-| :--- | :--- | :--- | :--- | :--- |
-| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | `0.4.0` | `Parakeet-Inc/kanaria` v1.0 / `sherpa-onnx` + `SudachiPy` | **超高速（Pi 4 で 1〜2 秒）**。ホットワードブースト、SudachiPy 品詞フィラー除去・読み一致補正、`replace.tsv` 自動リロード対応 | `amd64` / `aarch64` |
-| **[Wyoming Haas STT](./wyoming-haas-stt/)** | `0.1.0` | `third-intelligence/Haas-ja-v1.5` (GGUF) / `speech.cpp` | **高精度・文脈処理に強い**。モデル内蔵のフィラー／言い直し除去（`intended`）、特定話者のみ拾うフォーカスモード対応 | `amd64` / `aarch64` |
+| アドオン | 役割 | 使用モデル | 主な特徴 |
+| :--- | :--- | :--- | :--- |
+| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | 日本語音声認識 (STT・高速重視) | [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 | `sherpa-onnx` による CPU 高速推論、前後無音トリム、`SudachiPy` による品詞フィラー除去・読み一致補正、ホットワードブースト、`replace.tsv` 自動リロード対応 |
+| **[Wyoming Haas STT](./wyoming-haas-stt/)** | 日本語音声認識 (STT・高精度/高機能) | [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) (GGUF) | `speech.cpp` 経由で動作。モデル内蔵のフィラー・言い直し除去（`intended`）、特定話者の声に絞るフォーカスモード、`keywords.txt` / `replace.tsv` 自動リロード対応 |
+| **[Wyoming Chibi TTS](./wyoming-chibi-tts/)** | 日本語音声合成 (TTS) | [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) + [chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 24 kHz・超軽量日本語音声合成（話者 `mio` / `yamato`）、話速調整（0.5〜2.0倍）、カスタム読み辞書対応 |
 
-※2 つのアドオンはポート衝突なく共存できるため、Assist パイプラインで切り替えながら比較できます。
+### 実測の目安（Raspberry Pi 4 8GB / aarch64 / CPU のみ）
 
----
+- **Wyoming Kanaria STT**（`sherpa` / `q8` / `beam` / 2 スレッド / 無音トリム・SudachiPy 有効）：短いコマンドで **約 0.9〜1.3 秒**（長めの発話でも **1.5〜1.8 秒前後**、Sudachi 後処理は 0.3 ms 台）
+- **Wyoming Haas STT**（`q4_k` / 2 スレッド / 無音トリム有効）：**約 2.3〜4.0 秒**（Pi 4 ではやや重め。Raspberry Pi 5 や x86-64 ミニ PC 等の環境や、フォーカスモード／言い直し処理を活かしたい用途向け）
+- **Wyoming Chibi TTS**（2 スレッド）：短い応答文で **1 秒未満**
 
-## どちらを選ぶべきか（Raspberry Pi 4 実測目安）
-
-同じ Raspberry Pi 4（`aarch64`・`threads: 2`）上で、Echo などの音声サテライトから 3〜5 秒の日本語コマンドを投げた際の実測比較です。
+### STT アドオンの使い分け目安
 
 | 比較項目 | Wyoming Kanaria STT（`q8`） | Wyoming Haas STT（`q4_k`） |
 | :--- | :--- | :--- |
-| **応答速度（Pi 4 実測）** | **約 1.0〜1.8 秒**（Sudachi 後処理 0.3 ms 台） | 約 2.3〜4.0 秒（`threads: 4` は競合で遅延増あり） |
-| **初回導入の手間** | 速い（バイナリ wheel 導入） | コンテナ内で `speech.cpp` をビルド（Pi 4 で 5〜10 分） |
-| **モデルサイズ** | 約 280 MB（`q8`） | 約 379 MB（`q4_k`） |
-| **フィラー除去** | 優秀（Kanaria 本体の吸収 ＋ SudachiPy 品詞除去） | **非常に優秀**（モデル側 `intended` モード） |
-| **言い直しの処理** | 非対応 | **対応**（`intended` モード） |
-| **雑音下・話者限定** | 標準 | **フォーカスモード対応**（登録話者の声に集中） |
-| **カスタム語彙・補正** | `hotwords.txt`（要再起動）＋ Sudachi 読み一致 ＋ `replace.tsv`（即時反映） | `keywords.txt`（即時反映）＋ `replace.tsv`（即時反映） |
-| **向いている環境** | **Raspberry Pi 4 等で応答速度を最優先したい場合** | **Raspberry Pi 5 / x86-64 ミニ PC 等、または精度・フォーカスモード重視の場合** |
+| **応答速度（Pi 4 実測）** | **約 1.0〜1.8 秒** | 約 2.3〜4.0 秒 |
+| **初回導入** | 速い（wheel 導入） | コンテナ内で `speech.cpp` をビルド（Pi 4 で 5〜10 分） |
+| **モデルサイズ** | 約 280 MB | 約 379 MB |
+| **フィラー・言い直し** | 本体吸収 ＋ SudachiPy 品詞除去（言い直し非対応） | **モデル内蔵 `intended` モードで両方に対応** |
+| **特定話者フォーカス** | 非対応 | **対応**（`focus_mode`） |
+| **向いている環境** | **Pi 4 等で速度最優先の日常コマンド** | **Pi 5 / ミニ PC、または精度・雑音耐性重視** |
 
----
+## インストール方法（Home Assistant OS）
 
-## 導入手順
+### ワンクリックでリポジトリを追加
 
-1. 上部の **「ADD REPOSITORY」** ボタンを押すか、Home Assistant の **「設定」→「アドオン」→「アドオンストア」→ 右上「⋮」→「リポジトリ」** から以下の URL を追加します。
-   ```text
-   [https://github.com/pantan-cymk/ha-addons-wyoming-ja](https://github.com/pantan-cymk/ha-addons-wyoming-ja)
-   ```
-2. ストア一覧から **Wyoming Kanaria STT** または **Wyoming Haas STT** をインストールして **「起動」** します。
-   - 初回起動時に Hugging Face からモデルが自動ダウンロードされます（バックアップ対象からは自動除外済み）。
-3. ログに `Ready on tcp://0.0.0.0:10300` と表示されたら、**「設定」→「デバイスとサービス」** で自動検出された **Wyoming Protocol** を登録します。
-4. **「設定」→「音声アシスタント」** から Assist パイプラインの音声認識エンジンに `kanaria`（または `haas`）を選択します。
+[![Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fpantan-cymk%2Fha-addons-wyoming-ja)
 
-各アドオンのオプション詳細・チューニング方法はそれぞれの `DOCS.md` を参照してください。
+### 手動で追加する場合
+
+1. Home Assistant の **「設定」→「アドオン」→「アドオンストア」** を開きます。
+2. 右上の **「⋮」→「リポジトリ」** を開きます。
+3. このリポジトリの URL（`https://github.com/pantan-cymk/ha-addons-wyoming-ja`）を追加します。
+4. ストアに **Wyoming Kanaria STT**、**Wyoming Haas STT**、**Wyoming Chibi TTS** が表示されたら、使いたいアドオンをインストールして起動します。
+   - 初回はコンテナのビルド（数分〜10 分程度）と、初回起動時のモデルダウンロード（`/data` にキャッシュ、バックアップからは自動除外）が行われます。
+5. 起動後、**「設定」→「デバイスとサービス」** に Wyoming Protocol サービスとして自動検出されるので登録し、**「設定」→「音声アシスタント」** の Assist パイプラインで音声認識／音声合成を選択してください。
+
+各アドオンの詳細なオプションやチューニング方法は、それぞれの `DOCS.md` を参照してください。
 - [Wyoming Kanaria STT ドキュメント](./wyoming-kanaria-stt/DOCS.md)
 - [Wyoming Haas STT ドキュメント](./wyoming-haas-stt/DOCS.md)
+- [Wyoming Chibi TTS ドキュメント](./wyoming-chibi-tts/DOCS.md)
 
----
+## ポートと既存アドオンとの共存
 
-## 日本語 Assist・辞書サンプル集（`examples/`）
+- `wyoming-kanaria-stt` / `wyoming-haas-stt` はコンテナ内 `10300/tcp`、`wyoming-chibi-tts` はコンテナ内 `10200/tcp` を使用しますが、ホスト側ポートは初期状態で未割り当て（`null`）のため、公式の Whisper / Piper アドオンや Kanaria・Haas 同士を同時に起動して比較運用できます。
+- Home Assistant の Supervisor Discovery により自動で検出されます。
 
-非 LLM（ルールベース）の日本語 Assist を日常使いしやすくするための汎用設定ファイルを **[`examples/`](./examples/)** にまとめています。
+## 日本語 Assist の設定例（おまけ）
 
-- **STT 辞書サンプル**
-  - [`examples/kanaria-stt/hotwords.txt`](./examples/kanaria-stt/hotwords.txt)：タイマー・買い物リスト・操作語の定番ブースト語彙
-  - [`examples/kanaria-stt/replace.tsv`](./examples/kanaria-stt/replace.tsv)：汎用的な誤認識補正（再起動なしで自動リロード）
-  - [`examples/haas-stt/keywords.txt`](./examples/haas-stt/keywords.txt)：Haas 用カスタム語彙サンプル
-- **Home Assistant 会話・オートメーションサンプル**
-  - [`examples/custom_sentences/ja/shoppinglist.yaml`](./examples/custom_sentences/ja/shoppinglist.yaml)：買い物リストの追加・完了・削除用カスタムセンテンス
-  - [`examples/automations/voice_alarms.yaml`](./examples/automations/voice_alarms.yaml)：Voice Alarms 統合の日本語音声操作（セット・停止・解除・スヌーズ・確認）
-  - [`examples/scripts/sleep_alarm_prompt.yaml`](./examples/scripts/sleep_alarm_prompt.yaml)：`assist_satellite.ask_question` を使ったおやすみ時のアラーム確認スクリプト
+非 LLM（ルールベース）でタイマー・買い物リスト・アラームなどを日本語で操作するための汎用サンプルと STT 辞書テンプレートを [`examples/`](./examples/) にまとめています。
 
-配置先や反映手順の詳細は [`examples/README.md`](./examples/README.md) を参照してください。
+- **STT 辞書サンプル**：[`kanaria-stt/hotwords.txt`](./examples/kanaria-stt/hotwords.txt) / [`kanaria-stt/replace.tsv`](./examples/kanaria-stt/replace.tsv) / [`haas-stt/keywords.txt`](./examples/haas-stt/keywords.txt)
+- **買い物リスト用カスタムセンテンス**：[`custom_sentences/ja/shoppinglist.yaml`](./examples/custom_sentences/ja/shoppinglist.yaml)
+- **Voice Alarms 日本語音声操作**：[`automations/voice_alarms.yaml`](./examples/automations/voice_alarms.yaml)
+- **おやすみ時アラーム確認スクリプト**：[`scripts/sleep_alarm_prompt.yaml`](./examples/scripts/sleep_alarm_prompt.yaml)
 
----
+配置先や反映手順は [`examples/README.md`](./examples/README.md) を参照してください。
 
-## 謝辞・ライセンス
+## ライセンスとクレジット
 
-本リポジトリの各アドオンは、以下のオープンソースモデル・ライブラリを利用しています。各モデル・ソフトウェアの利用条件は配布元のライセンスに従ってください。
+本リポジトリのアドオン構成ファイルおよびラッパースクリプトは [MIT License](./LICENSE) で公開しています。モデル重み自体は同梱しておらず、初回起動時に各配布元から自動的にダウンロードされます。
 
-- **[Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria)**（Apache-2.0）
-- **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)**（Apache-2.0）
-- **[SudachiPy](https://github.com/WorksApplications/sudachi.rs)** / **[SudachiDict](https://github.com/WorksApplications/SudachiDict)**（Apache-2.0）
-- **[third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5)**（Apache-2.0） / **[sakasegawa/Haas-ja-v1.5-GGUF](https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF)**
-- **[speech.cpp](https://github.com/nyosegawa/speech.cpp)**（MIT）
-- **[Wyoming Protocol](https://github.com/rhasspy/wyoming)**（MIT）
+各モデル・ライブラリの権利およびライセンスは開発元に帰属します：
+
+- **Kanaria v1.0**: [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria)（Apache License 2.0）
+- **sherpa-onnx**: [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache License 2.0）
+- **SudachiPy / SudachiDict**: [WorksApplications/sudachi.rs](https://github.com/WorksApplications/sudachi.rs) / [SudachiDict](https://github.com/WorksApplications/SudachiDict)（Apache License 2.0）
+- **Haas-ja-v1.5**: [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5)（Apache License 2.0） / GGUF: [sakasegawa/Haas-ja-v1.5-GGUF](https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF)
+- **speech.cpp**: [nyosegawa/speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT License）
+- **chibi-tts / chibi-yomi**: [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) / [simulacra-inc/chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi)（Apache License 2.0）
+- **Wyoming Protocol**: [OHF-Voice / Rhasspy](https://github.com/rhasspy/wyoming)（MIT License）

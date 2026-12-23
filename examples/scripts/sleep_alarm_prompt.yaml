@@ -1,0 +1,206 @@
+alias: おやすみ時のアラーム確認
+mode: single
+fields:
+  sat_entity:
+    name: Assist Satellite
+    required: true
+    selector:
+      entity:
+        domain: assist_satellite
+sequence:
+  # 元の「おやすみ」応答などの読み上げが終わって idle に戻るのを待つ
+  - delay:
+      seconds: 1
+  - wait_template: "{{ is_state(sat_entity, 'idle') }}"
+    timeout: "00:01:00"
+    continue_on_timeout: false
+  - delay:
+      milliseconds: 500
+
+  # すでに有効なアラームがあるか確認（Voice Alarms 統合が必要）
+  - action: voice_alarms.list_alarms
+    data: {}
+    response_variable: alarm_state
+    continue_on_error: true
+
+  - variables:
+      question_text: >-
+        {% set active = alarm_state.alarms | selectattr('enabled') | list
+           if (alarm_state is defined and alarm_state is mapping and alarm_state.get('alarms'))
+           else [] %}
+        {% if active | length > 0 %}
+          {% set ns = namespace(labels=[]) %}
+          {% for a in active %}
+            {% set hh = a.time.split(':')[0] | int %}
+            {% set mm = a.time.split(':')[1] | int %}
+            {% set ns.labels = ns.labels + [hh ~ '時' ~ (mm ~ '分' if mm > 0 else '')] %}
+          {% endfor %}
+          現在、{{ ns.labels | join('、') }}のアラームが設定されています。追加でアラームを設定しますか？時刻を言うか、不要ならキャンセルと言ってください。
+        {% else %}
+          アラームを設定しますか？時刻を言うか、不要ならキャンセルと言ってください。
+        {% endif %}
+
+  # 音声で質問（無言タイムアウト時はエラーにせず静かに終了）
+  - action: assist_satellite.ask_question
+    continue_on_error: true
+    data:
+      entity_id: "{{ sat_entity }}"
+      question: "{{ question_text }}"
+      preannounce: false
+    response_variable: answer
+
+  - variables:
+      raw_reply: >-
+        {{ answer.sentence | default('') | trim
+           if (answer is defined and answer is mapping) else '' }}
+      s: >-
+        {{ raw_reply | replace(' ', '') | replace('　', '')
+           | replace('。', '') | replace('、', '') | replace('？', '') | replace('?', '') }}
+      is_cancel: >-
+        {{ ('キャンセル' in s) or ('いらない' in s) or ('不要' in s)
+           or ('大丈夫' in s) or ('だいじょうぶ' in s) or ('いいえ' in s)
+           or ('いいや' in s) or ('やめ' in s) or ('結構' in s) or ('けっこう' in s)
+           or ('設定しない' in s) or ('しない' in s) or ('おやすみ' in s)
+           or (s in ['なし', '無し', 'ない', 'いい', 'オフ']) }}
+      parsed_time: >-
+        {% set fw = '０１２３４５６７８９' %}
+        {% set kmap = {'〇':0,'零':0,'一':1,'二':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9} %}
+        {% set norm = namespace(t=s | replace('：', ':') | replace('時半', '時30分')) %}
+        {% for i in range(10) %}
+          {% set norm.t = norm.t | replace(fw[i], i | string) %}
+        {% endfor %}
+        {% set m_colon = norm.t | regex_findall('([0-9]{1,2}):([0-9]{1,2})') %}
+        {% set m_jp = norm.t | regex_findall('([0-9〇零一二三四五六七八九十]+)時(?:([0-9〇零一二三四五六七八九十]+)分)?') %}
+        {% set res = namespace(h=-1, m=0) %}
+        {% if m_colon | length > 0 %}
+          {% set res.h = m_colon[0][0] | int(-1) %}
+          {% set res.m = m_colon[0][1] | int(-1) %}
+        {% elif m_jp | length > 0 %}
+          {% for idx, raw in [(0, m_jp[0][0]), (1, m_jp[0][1])] %}
+            {% if raw == '' %}
+              {% set val = 0 %}
+            {% elif raw | int(-1) >= 0 %}
+              {% set val = raw | int %}
+            {% else %}
+              {% set p = namespace(total=0, cur=0) %}
+              {% for ch in raw %}
+                {% if ch in kmap %}
+                  {% set p.cur = kmap[ch] %}
+                {% elif ch == '十' %}
+                  {% set p.total = p.total + (p.cur if p.cur > 0 else 1) * 10 %}
+                  {% set p.cur = 0 %}
+                {% endif %}
+              {% endfor %}
+              {% set val = p.total + p.cur %}
+            {% endif %}
+            {% if idx == 0 %}{% set res.h = val %}{% else %}{% set res.m = val %}{% endif %}
+          {% endfor %}
+        {% endif %}
+        {% set is_pm = ('午後' in norm.t) or ('夕方' in norm.t) or ('夜' in norm.t) %}
+        {% set is_am = ('午前' in norm.t) or ('朝' in norm.t) or ('深夜' in norm.t) %}
+        {% if res.h >= 0 %}
+          {% if is_pm and res.h < 12 %}{% set res.h = res.h + 12 %}{% endif %}
+          {% if is_am and res.h == 12 %}{% set res.h = 0 %}{% endif %}
+        {% endif %}
+        {% if 0 <= res.h <= 23 and 0 <= res.m <= 59 %}
+          {{ '%02d:%02d' | format(res.h, res.m) }}
+        {% else %}
+          invalid
+        {% endif %}
+      weekdays_list: >-
+        {% if '毎日' in s %}
+          {{ ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] }}
+        {% elif '平日' in s %}
+          {{ ['mon', 'tue', 'wed', 'thu', 'fri'] }}
+        {% elif '週末' in s or '土日' in s %}
+          {{ ['sat', 'sun'] }}
+        {% elif '毎週' in s %}
+          {% set dmap = [('月','mon'),('火','tue'),('水','wed'),('木','thu'),('金','fri'),('土','sat'),('日','sun')] %}
+          {% set ns = namespace(days=[]) %}
+          {% for jp, code in dmap %}
+            {% if (jp ~ '曜') in s %}{% set ns.days = ns.days + [code] %}{% endif %}
+          {% endfor %}
+          {{ ns.days }}
+        {% else %}
+          {{ [] }}
+        {% endif %}
+      parsed_date: >-
+        {% if '明後日' in s or 'あさって' in s %}
+          +2
+        {% elif '明日' in s or 'あした' in s %}
+          tomorrow
+        {% elif '今日' in s or 'きょう' in s %}
+          today
+        {% elif '毎週' not in s %}
+          {% set dmap = [('月','monday'),('火','tuesday'),('水','wednesday'),('木','thursday'),('金','friday'),('土','saturday'),('日','sunday')] %}
+          {% set ns = namespace(val='') %}
+          {% for jp, code in dmap %}
+            {% if (jp ~ '曜') in s and ns.val == '' %}{% set ns.val = code %}{% endif %}
+          {% endfor %}
+          {{ ns.val }}
+        {% else %}
+          {{ '' }}
+        {% endif %}
+
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ s == '' }}"
+        sequence: []
+
+      - conditions:
+          - condition: template
+            value_template: "{{ is_cancel }}"
+        sequence:
+          - action: assist_satellite.announce
+            target:
+              entity_id: "{{ sat_entity }}"
+            data:
+              message: わかりました。アラームは設定しません。
+              preannounce: false
+
+      - conditions:
+          - condition: template
+            value_template: "{{ parsed_time != 'invalid' }}"
+        sequence:
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ weekdays_list | length > 0 }}"
+                sequence:
+                  - action: voice_alarms.add_alarm
+                    data:
+                      target: "{{ sat_entity }}"
+                      time: "{{ parsed_time }}"
+                      weekdays: "{{ weekdays_list }}"
+              - conditions:
+                  - condition: template
+                    value_template: "{{ parsed_date | trim != '' }}"
+                sequence:
+                  - action: voice_alarms.add_alarm
+                    data:
+                      target: "{{ sat_entity }}"
+                      time: "{{ parsed_time }}"
+                      date: "{{ parsed_date | trim }}"
+            default:
+              - action: voice_alarms.add_alarm
+                data:
+                  target: "{{ sat_entity }}"
+                  time: "{{ parsed_time }}"
+          - action: assist_satellite.announce
+            target:
+              entity_id: "{{ sat_entity }}"
+            data:
+              message: >-
+                {% set hh = parsed_time.split(':')[0] | int %}
+                {% set mm = parsed_time.split(':')[1] | int %}
+                {{ hh }}時{{ (mm ~ '分') if mm > 0 else '' }}にアラームをセットしました。
+              preannounce: false
+
+    default:
+      - action: assist_satellite.announce
+        target:
+          entity_id: "{{ sat_entity }}"
+        data:
+          message: 時刻を読み取れませんでした。アラームは設定していません。
+          preannounce: false

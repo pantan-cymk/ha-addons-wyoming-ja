@@ -1,0 +1,64 @@
+name: "Wyoming Haas STT"
+version: "0.1.0"
+slug: "wyoming_haas_stt"
+description: "Haas-ja-v1.5 (GGUF / speech.cpp) をローカルCPUで動かす日本語Wyoming STTサーバー"
+url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-haas-stt"
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+discovery:
+  - wyoming
+backup_exclude:
+  - "models"
+  - "voices"
+  - ".cache"
+ports:
+  10300/tcp: null
+ports_description:
+  10300/tcp: "Wyoming Protocol (通常は空欄のままで自動検出されます)"
+map:
+  - share:rw
+options:
+  quantization: "q4_k"
+  transcript_mode: "intended"
+  threads: 2
+  trim_silence: true
+  focus_mode: false
+  keywords: []
+  normalize_text: true
+  strip_leading_fillers: false
+  leading_fillers:
+    - "えっと"
+    - "えーっと"
+    - "えーと"
+    - "えー"
+    - "あのー"
+    - "あのう"
+    - "うーん"
+    - "うーんと"
+    - "んー"
+    - "おっ、"
+    - "あっ、"
+    - "お、"
+    - "あ、"
+    - "え、"
+    - "あの、"
+  replacements: []
+  debug: false
+schema:
+  quantization: "list(q4_k|q5_k|q6_k|q8_0|f16)"
+  transcript_mode: "list(intended|verbatim)"
+  threads: "int(1,16)"
+  trim_silence: bool
+  focus_mode: bool
+  keywords:
+    - str
+  normalize_text: bool
+  strip_leading_fillers: bool
+  leading_fillers:
+    - str
+  replacements:
+    - str
+  debug: bool

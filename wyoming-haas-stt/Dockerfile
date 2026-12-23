@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1
+FROM python:3.12-slim AS builder
+
+ARG SPEECH_CPP_REF=main
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    ca-certificates \
+    cmake \
+    git \
+    libcurl4-openssl-dev \
+    libssl-dev \
+    pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# speech.cpp を対象アーキテクチャ (aarch64 / amd64) 向けにネイティブビルド
+RUN git clone --depth 1 --recurse-submodules https://github.com/nyosegawa/speech.cpp.git /src/speech.cpp \
+    && if [ "${SPEECH_CPP_REF}" != "main" ]; then \
+         cd /src/speech.cpp \
+         && git fetch --depth 1 origin "${SPEECH_CPP_REF}" \
+         && git checkout FETCH_HEAD \
+         && git submodule update --init --recursive; \
+       fi \
+    && cmake -S /src/speech.cpp -B /src/build -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /src/build --config Release -j "$(nproc)" \
+    && mkdir -p /opt/speech/bin /opt/speech/lib \
+    && SPEECH_BIN="$(find /src/build -maxdepth 4 -type f -name speech -perm -111 | head -n 1)" \
+    && test -n "${SPEECH_BIN}" \
+    && cp -a "${SPEECH_BIN}" /opt/speech/bin/speech \
+    && find /src/build -maxdepth 4 \( -type f -o -type l \) -name "*.so*" -exec cp -a {} /opt/speech/lib/ \;
+
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OMP_WAIT_POLICY=PASSIVE \
+    SPEECH_NO_UPDATE_CHECK=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    libatomic1 \
+    libcurl4 \
+    libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/speech/bin/speech /usr/local/bin/speech
+COPY --from=builder /opt/speech/lib/ /usr/local/lib/
+
+RUN ldconfig && speech --version
+
+WORKDIR /app
+
+RUN pip install \
+      "wyoming>=1.6.0,<2" \
+      "huggingface_hub>=0.25.0,<2" \
+      "numpy>=1.26.0,<3"
+
+COPY server.py /app/server.py
+
+EXPOSE 10300
+
+HEALTHCHECK --start-period=10m --interval=30s --timeout=5s --retries=3 \
+    CMD ["python", "/app/server.py", "--healthcheck"]
+
+CMD ["python", "/app/server.py"]

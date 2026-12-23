@@ -1,0 +1,47 @@
+configuration:
+  quantization:
+    name: モデル量子化タイプ
+    description: >-
+      GGUF の量子化方式（q4_k が約 379 MB で最軽量・Raspberry Pi 4 推奨）。
+  transcript_mode:
+    name: 出力スタイル（transcript_mode）
+    description: >-
+      intended（フィラー・言い直しをモデル側で除去）または verbatim（逐語表記）を選択します。
+  threads:
+    name: CPU スレッド数
+    description: >-
+      推論に使う CPU スレッド数。Pi 4 では 2〜4 の間でログの速度を見比べて調整できます。
+  trim_silence:
+    name: 前後の無音トリム
+    description: >-
+      発話前後の余分な無音をカットしてから推論し、遅延を短縮します。
+  focus_mode:
+    name: フォーカスモード（話者限定認識）
+    description: >-
+      /share/haas-stt/speaker.wav（または speaker.gguf）に登録した話者の声に絞って認識します。
+  keywords:
+    name: カスタム語彙（表記=読み1,読み2）
+    description: >-
+      Haas のカスタム語彙リスト（YAML編集で追加可）。/share/haas-stt/keywords.txt とも併用・自動リロードされます。
+  normalize_text:
+    name: テキスト正規化（第1層）
+    description: >-
+      全角英数字の半角化と句読点除去を行います。Haas 本来の句読点出力を見たい場合はオフにしてください。
+  strip_leading_fillers:
+    name: ルールベース語頭フィラー除去（第2層）
+    description: >-
+      Haas の intended モードとは別に、ルールベースでも語頭フィラーを除去したい場合にオンにします。
+  leading_fillers:
+    name: 語頭フィラー一覧
+    description: >-
+      第2層で除去対象にするフィラーのリスト（strip_leading_fillers がオンのとき有効）。
+  replacements:
+    name: 置換ルール（第3層）
+    description: >-
+      「変換前 => 変換後」形式で補正します（re: で正規表現可、/share/haas-stt/replace.tsv と自動マージ）。
+  debug:
+    name: デバッグログ
+    description: >-
+      詳細なデバッグログを出力します。
+network:
+  10300/tcp: Wyoming Protocol（通常は空欄のままで自動検出されます）

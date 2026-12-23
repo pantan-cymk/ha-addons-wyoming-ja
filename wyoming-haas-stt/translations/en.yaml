@@ -1,0 +1,47 @@
+configuration:
+  quantization:
+    name: Model quantization
+    description: >-
+      GGUF quantization type (q4_k is ~379 MB, recommended for Raspberry Pi 4).
+  transcript_mode:
+    name: Output style (transcript_mode)
+    description: >-
+      Choose 'intended' (removes fillers/restarts) or 'verbatim'.
+  threads:
+    name: CPU threads
+    description: >-
+      Number of CPU threads for inference.
+  trim_silence:
+    name: Trim leading/trailing silence
+    description: >-
+      Trim silence before/after speech to reduce latency.
+  focus_mode:
+    name: Focus mode (speaker conditioning)
+    description: >-
+      Focus transcription on the speaker enrolled via /share/haas-stt/speaker.wav (or speaker.gguf).
+  keywords:
+    name: Custom vocabulary (written=reading1,reading2)
+    description: >-
+      Haas custom vocabulary entries (also merges and hot-reloads /share/haas-stt/keywords.txt).
+  normalize_text:
+    name: Normalize text (Layer 1)
+    description: >-
+      Apply NFKC normalization and strip punctuation. Turn off to inspect Haas punctuation output directly.
+  strip_leading_fillers:
+    name: Rule-based leading filler removal (Layer 2)
+    description: >-
+      Additionally strip leading fillers by rules (disabled by default to evaluate Haas intended mode).
+  leading_fillers:
+    name: Leading fillers list
+    description: >-
+      List of leading fillers stripped when strip_leading_fillers is enabled.
+  replacements:
+    name: Replacement rules (Layer 3)
+    description: >-
+      Post-STT replacement rules in 'src => dst' format (prefix with 're:' for regex; merges /share/haas-stt/replace.tsv).
+  debug:
+    name: Debug logging
+    description: >-
+      Enable verbose debug logging.
+network:
+  10300/tcp: Wyoming Protocol (leave blank for automatic Supervisor discovery)

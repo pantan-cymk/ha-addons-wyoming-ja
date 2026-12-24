@@ -5,8 +5,16 @@ Features:
 - Supports quantization selection (q4_k, q5_k, q6_k, q8_0, f16) from sakasegawa/Haas-ja-v1.5-GGUF
 - Supports Haas-ja-v1.5 output styles: `intended` (filler/restart removal) and `verbatim`
 - Supports Focus Mode (speaker conditioning) via /share/haas-stt/speaker.wav or speaker.gguf
-- Supports custom vocabulary (`keywords` option + hot-reloaded /share/haas-stt/keywords.txt)
-- Adaptive silence trimming + optional 3-layer Japanese text cleansing for Home Assistant Assist
+- Supports custom vocabulary (`keywords` option + hot-reloaded /share/stt-dic/keywords.txt
+  with fallback to /share/haas-stt/keywords.txt)
+- Adaptive silence trimming (with silent-clip skip) + Kanaria-compatible Japanese text cleansing:
+  * NFKC -> SudachiPy (POS filler removal + conservative reading-based auto-fix)
+  * Layer 2: Leading filler rules (supplementary YAML list, disabled by default)
+  * Layer 1: Mechanical normalization (punctuation/whitespace cleanup)
+  * Layer 3: Phrase replacement dictionary (YAML list + hot-reloaded /share/stt-dic/replace.tsv
+    with fallback to /share/haas-stt/replace.tsv)
+- Optional fail-open JSONL transcript logging (/share/haas-stt/transcripts.jsonl)
+  with 1-generation size rotation, written after sending the Wyoming Transcript event.
 - Lightweight `--healthcheck` mode and clean SIGTERM/SIGINT shutdown
 """
 
@@ -56,6 +64,7 @@ import urllib.request
 import uuid
 import wave
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -71,19 +80,38 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 
 _LOGGER = logging.getLogger("wyoming_haas_stt")
 
+ADDON_VERSION = "0.2.0"
 OPTIONS_PATH = Path("/data/options.json")
 DATA_DIR = Path("/data")
-SHARE_DIR = Path("/share/haas-stt")
 
-KEYWORDS_FILE = SHARE_DIR / "keywords.txt"
-REPLACE_FILE = SHARE_DIR / "replace.tsv"
-SPEAKER_GGUF_FILE = SHARE_DIR / "speaker.gguf"
-SPEAKER_WAV_FILE = SHARE_DIR / "speaker.wav"
+SHARED_DIC_DIR = Path("/share/stt-dic")
+LEGACY_SHARE_DIR = Path("/share/haas-stt")
+LEGACY_KANARIA_SHARE_DIR = Path("/share/kanaria-stt")
+
+KEYWORDS_CANDIDATES = (
+    SHARED_DIC_DIR / "keywords.txt",
+    LEGACY_SHARE_DIR / "keywords.txt",
+)
+HOTWORDS_CANDIDATES = (
+    SHARED_DIC_DIR / "hotwords.txt",
+    LEGACY_KANARIA_SHARE_DIR / "hotwords.txt",
+)
+REPLACE_CANDIDATES = (
+    SHARED_DIC_DIR / "replace.tsv",
+    LEGACY_SHARE_DIR / "replace.tsv",
+)
+SPEAKER_GGUF_FILE = LEGACY_SHARE_DIR / "speaker.gguf"
+SPEAKER_WAV_FILE = LEGACY_SHARE_DIR / "speaker.wav"
+TRANSCRIPTS_LOG_PATH = LEGACY_SHARE_DIR / "transcripts.jsonl"
 
 WYOMING_PORT = 10300
 SPEECH_HOST = "127.0.0.1"
 SPEECH_PORT = 18080
 SAMPLE_RATE = 16000
+MIN_DURATION_SEC = 0.12
+PAD_SILENCE_MS = 100
+SPEECH_MARGIN_MS = 120
+FADE_MS = 10
 
 HF_REPO_ID = "sakasegawa/Haas-ja-v1.5-GGUF"
 QUANT_FILES: dict[str, str] = {
@@ -94,7 +122,7 @@ QUANT_FILES: dict[str, str] = {
     "f16": "Haas-629M-ja-v1.5-F16.gguf",
 }
 
-DEFAULT_FILLERS = [
+DEFAULT_LEADING_FILLERS = [
     "えっと",
     "えーっと",
     "えーと",
@@ -112,30 +140,103 @@ DEFAULT_FILLERS = [
     "あの、",
 ]
 
-# Layer-1 punctuation/symbol regexes (preserving decimal dots like 3.5 and colons like 7:30)
-_PUNCT_STRIP_RE = re.compile(r"[。、，．！？!?「」『』（）()［］\[\]【】…・〜～♪]+")
-_PERIOD_NON_DECIMAL_RE = re.compile(r"(?<!\d)\.(?!\d)")
-_JP_CHAR_CLASS = r"\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3005\u30FC"
-_SPACE_BETWEEN_JP_RE = re.compile(rf"(?<=[{_JP_CHAR_CLASS}])\s+(?=[{_JP_CHAR_CLASS}])")
-_SPACE_BEFORE_JP_RE = re.compile(rf"(?<=[0-9A-Za-z])\s+(?=[{_JP_CHAR_CLASS}])")
-_SPACE_AFTER_JP_RE = re.compile(rf"(?<=[{_JP_CHAR_CLASS}])\s+(?=[0-9A-Za-z])")
-_MULTI_SPACE_RE = re.compile(r"\s+")
+# Greetings & command interjections that must NEVER be stripped by Sudachi filler removal
+_SUDACHI_PROTECTED_TOKENS = frozenset({
+    "おはよう",
+    "おはようございます",
+    "おやすみ",
+    "おやすみなさい",
+    "こんにちは",
+    "こんばんは",
+    "ありがとう",
+    "ありがとうございます",
+    "はい",
+    "いいえ",
+    "うん",
+    "ううん",
+    "どうぞ",
+    "すみません",
+    "ごめんなさい",
+    "ストップ",
+    "キャンセル",
+    "スキップ",
+    "スヌーズ",
+    "ポーズ",
+    "おっと",
+})
+
+# Short hesitation interjections sometimes tagged as (感動詞, 一般) instead of (感動詞, フィラー)
+_SUDACHI_HESITATION_INTERJECTIONS = frozenset({
+    "あっ",
+    "あー",
+    "あぁ",
+    "ああ",
+    "おっ",
+    "おー",
+    "えっ",
+    "えー",
+    "えぇ",
+    "えーと",
+    "えっと",
+    "えーっと",
+    "あのー",
+    "あのう",
+    "うーん",
+    "うーんと",
+    "んー",
+    "んっ",
+    "ん",
+})
+
+# Layer-1 punctuation/symbols to strip (exact match with wyoming-kanaria-stt; preserves ー, -, decimal dots)
+_RE_PUNCT_STRIP = re.compile(r"[。、，？！?!…・「」『』【】（）()\[\]\"'`]+")
+_RE_NON_DECIMAL_DOT = re.compile(r"(?<!\d)\.(?!\d)|(?<=\d)\.(?!\d)|(?<!\d)\.(?=\d)")
+_RE_NON_NUM_COMMA = re.compile(r"(?<!\d),(?!\d)|(?<=\d),(?!\d)|(?<!\d),(?=\d)")
+_RE_SPACE_AROUND_JP = re.compile(r"(?<=[^\x00-\x7F])\s+|\s+(?=[^\x00-\x7F])")
+_RE_MULTI_SPACE = re.compile(r"\s+")
+_RE_PURE_KATAKANA = re.compile(r"^[ァ-ヶー]+$")
+_RE_HOTWORD_SCORE = re.compile(r"^(.*?)(?:\s*:?\s*([+-]?\d+(?:\.\d+)?))?\s*$")
 
 
 @dataclass(frozen=True)
 class ReplacementRule:
-    pattern: str
-    replacement: str
-    is_regex: bool = False
-    compiled: re.Pattern[str] | None = None
+    raw: str
+    src: str
+    dst: str
+    regex: re.Pattern | None = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class TextCleanerConfig:
     normalize_text: bool
+    sudachi_filler: bool
+    sudachi_reading_fix: bool
     strip_leading_fillers: bool
-    filler_patterns: list[re.Pattern[str]]
-    base_replacements: list[ReplacementRule]
+    unconditional_fillers: tuple[str, ...]
+    pause_fillers: tuple[str, ...]
+    base_replacements: tuple[ReplacementRule, ...]
+
+
+def resolve_first_existing(candidates: tuple[Path, ...]) -> Path | None:
+    """Return the first existing file path from candidates (shared path first, legacy fallback)."""
+    for candidate in candidates:
+        try:
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _file_sig(candidates: tuple[Path, ...]) -> tuple[Path | None, tuple[str, int, int] | None]:
+    active = resolve_first_existing(candidates)
+    if active is None:
+        return None, None
+    try:
+        st = active.stat()
+        return active, (str(active), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None, None
 
 
 def load_options() -> dict[str, Any]:
@@ -147,9 +248,13 @@ def load_options() -> dict[str, Any]:
         "focus_mode": False,
         "keywords": [],
         "normalize_text": True,
+        "sudachi_filler": True,
+        "sudachi_reading_fix": True,
         "strip_leading_fillers": False,
-        "leading_fillers": list(DEFAULT_FILLERS),
+        "leading_fillers": list(DEFAULT_LEADING_FILLERS),
         "replacements": [],
+        "log_transcripts": False,
+        "log_transcripts_max_kb": 1024,
         "debug": False,
     }
     if OPTIONS_PATH.exists():
@@ -163,136 +268,560 @@ def load_options() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------
-# Post-STT 3-layer Japanese text cleaner (compatible with wyoming-kanaria-stt)
+# Post-STT Japanese text cleaner (synchronized with wyoming-kanaria-stt v0.5.0)
 # ------------------------------------------------------------------------------
 def parse_replacement_entry(raw_entry: str) -> ReplacementRule | None:
+    """Parse a single replacement rule ('src => dst', 'src -> dst', or tab-separated)."""
     line = raw_entry.strip()
     if not line or line.startswith("#"):
         return None
-    if "=>" in line:
-        src, dst = line.split("=>", 1)
-    elif "\t" in line:
-        src, dst = line.split("\t", 1)
+
+    src = ""
+    dst = ""
+    for sep in ("=>", "->", "\t"):
+        if sep in line:
+            left, right = line.split(sep, 1)
+            src = left.strip()
+            dst = right.strip()
+            break
     else:
+        _LOGGER.warning(
+            "Ignoring invalid replacement rule %r (expected '変換前 => 変換後')",
+            raw_entry,
+        )
         return None
 
-    src = src.strip()
-    dst = dst.strip()
     if not src:
         return None
 
     if src.startswith("re:"):
-        pat_str = src[3:].strip()
-        if not pat_str:
+        pattern_str = src[3:].strip()
+        if not pattern_str:
             return None
         try:
-            compiled = re.compile(pat_str)
-        except re.error as exc:
-            _LOGGER.warning("Invalid regex replacement %r: %s", raw_entry, exc)
+            compiled = re.compile(pattern_str)
+            return ReplacementRule(raw=line, src=pattern_str, dst=dst, regex=compiled)
+        except re.error as err:
+            _LOGGER.warning("Invalid regex in replacement %r: %s", raw_entry, err)
             return None
-        return ReplacementRule(pattern=pat_str, replacement=dst, is_regex=True, compiled=compiled)
 
-    return ReplacementRule(pattern=src, replacement=dst, is_regex=False)
+    return ReplacementRule(raw=line, src=src, dst=dst, regex=None)
 
 
-def _compile_filler_patterns(fillers: list[str]) -> list[re.Pattern[str]]:
-    cleaned: list[tuple[str, bool]] = []
-    seen: set[tuple[str, bool]] = set()
-    for raw in fillers:
-        if not isinstance(raw, str):
-            continue
-        item = unicodedata.normalize("NFKC", raw).strip()
-        if not item:
-            continue
-        require_pause = item.endswith(("、", ","))
-        token = item.rstrip("、,").strip()
-        if not token:
-            continue
-        if len(token) == 1:
-            require_pause = True
-        key = (token, require_pause)
-        if key not in seen:
-            seen.add(key)
-            cleaned.append(key)
-
-    cleaned.sort(key=lambda x: len(x[0]), reverse=True)
-    patterns: list[re.Pattern[str]] = []
-    for token, require_pause in cleaned:
-        esc = re.escape(token)
-        if require_pause:
-            pat = re.compile(rf"^{esc}(?:[、,。\s]+)")
+def _hiragana_to_katakana(text: str) -> str:
+    chars = []
+    for ch in text:
+        code = ord(ch)
+        if 0x3041 <= code <= 0x3096:
+            chars.append(chr(code + 0x60))
         else:
-            pat = re.compile(rf"^{esc}(?:[、,。\s]*)(?=\S)")
-        patterns.append(pat)
-    return patterns
+            chars.append(ch)
+    return "".join(chars)
 
 
-def build_text_cleaner_config(opts: dict[str, Any]) -> TextCleanerConfig:
-    raw_fillers = opts.get("leading_fillers")
-    if not isinstance(raw_fillers, list):
-        raw_fillers = list(DEFAULT_FILLERS)
-    filler_patterns = _compile_filler_patterns(raw_fillers)
+def _normalize_reading_key(reading: str) -> str:
+    """Normalize a Katakana reading for conservative exact-match lookup."""
+    kata = _hiragana_to_katakana(unicodedata.normalize("NFKC", reading)).strip()
+    kata = kata.replace("ー", "").replace(" ", "").replace("\u3000", "")
+    return kata
 
-    base_rules: list[ReplacementRule] = []
-    raw_repls = opts.get("replacements")
-    if isinstance(raw_repls, list):
-        for entry in raw_repls:
-            if isinstance(entry, str):
-                rule = parse_replacement_entry(entry)
-                if rule is not None:
-                    base_rules.append(rule)
 
-    return TextCleanerConfig(
-        normalize_text=bool(opts.get("normalize_text", True)),
-        strip_leading_fillers=bool(opts.get("strip_leading_fillers", False)),
-        filler_patterns=filler_patterns,
-        base_replacements=base_rules,
-    )
+def _parse_hotword_phrases(raw_path: Path) -> list[str]:
+    if not raw_path.exists():
+        return []
+    phrases: list[str] = []
+    seen: set[str] = set()
+    try:
+        for raw_line in raw_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            m = _RE_HOTWORD_SCORE.match(line)
+            phrase = (m.group(1) if m else line).strip().rstrip(":").strip()
+            compact = "".join(phrase.split())
+            if compact and compact not in seen:
+                seen.add(compact)
+                phrases.append(compact)
+    except Exception as err:
+        _LOGGER.warning("Failed to read hotwords from %s: %s", raw_path, err)
+    return phrases
+
+
+def _parse_keyword_entries(raw_lines: list[str]) -> list[tuple[str, list[str]]]:
+    """Parse Haas-style 'written=reading1,reading2' lines into (written, [readings])."""
+    entries: list[tuple[str, list[str]]] = []
+    for raw_line in raw_lines:
+        line = str(raw_line).strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            written, readings_part = line.split("=", 1)
+            written = written.strip()
+            readings = [
+                r.strip()
+                for r in re.split(r"[,、]", readings_part)
+                if r.strip()
+            ]
+        else:
+            written = line
+            readings = []
+        if written:
+            entries.append((written, readings))
+    return entries
 
 
 class HotReloadFileList:
-    """Watches an external text file in /share and reloads when mtime/size changes."""
+    """Watches an external text file (shared path first, legacy fallback) and reloads on change."""
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._sig: tuple[int, int] | None = None
+    def __init__(self, candidates: tuple[Path, ...] | Path) -> None:
+        if isinstance(candidates, Path):
+            self.candidates: tuple[Path, ...] = (candidates,)
+        else:
+            self.candidates = tuple(candidates)
+        self._sig: tuple[str, int, int] | None = None
+        self._active_path: Path | None = None
         self._lines: list[str] = []
 
+    @property
+    def active_path(self) -> Path | None:
+        return self._active_path
+
     def get_lines(self) -> list[str]:
-        try:
-            st = self.path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
+        active, sig = _file_sig(self.candidates)
+        if active is None or sig is None:
             if self._sig is not None:
+                _LOGGER.info("Dictionary file removed (%s)", self._active_path)
                 self._sig = None
+                self._active_path = None
                 self._lines = []
             return []
 
         if sig != self._sig:
             lines: list[str] = []
             try:
-                for raw in self.path.read_text(encoding="utf-8").splitlines():
+                for raw in active.read_text(encoding="utf-8").splitlines():
                     s = raw.strip()
                     if s and not s.startswith("#"):
                         lines.append(s)
                 self._sig = sig
+                self._active_path = active
                 self._lines = lines
-                _LOGGER.info("Loaded %d entries from %s", len(lines), self.path)
+                _LOGGER.info("Loaded %d entries from %s", len(lines), active)
             except OSError as exc:
-                _LOGGER.warning("Failed reading %s: %s", self.path, exc)
+                _LOGGER.warning("Failed reading %s: %s", active, exc)
         return self._lines
 
 
-def load_active_replacements(
-    cfg: TextCleanerConfig,
-    replace_watcher: HotReloadFileList,
-) -> list[ReplacementRule]:
-    rules = list(cfg.base_replacements)
-    for line in replace_watcher.get_lines():
-        rule = parse_replacement_entry(line)
-        if rule is not None:
-            rules.append(rule)
-    return rules
+class HotReloadReplaceRules:
+    """Watches /share/stt-dic/replace.tsv (with legacy fallback) and reloads automatically."""
+
+    def __init__(self, candidates: tuple[Path, ...] | Path) -> None:
+        if isinstance(candidates, Path):
+            self.candidates: tuple[Path, ...] = (candidates,)
+        else:
+            self.candidates = tuple(candidates)
+        self._sig: tuple[str, int, int] | None = None
+        self._active_path: Path | None = None
+        self._rules: tuple[ReplacementRule, ...] = ()
+
+    @property
+    def active_path(self) -> Path | None:
+        return self._active_path
+
+    def get_rules(self) -> tuple[ReplacementRule, ...]:
+        active, sig = _file_sig(self.candidates)
+        if active is None or sig is None:
+            if self._sig is not None:
+                _LOGGER.info("Replacement dictionary removed (%s)", self._active_path)
+                self._sig = None
+                self._active_path = None
+                self._rules = ()
+            return ()
+
+        if sig != self._sig:
+            parsed_rules: list[ReplacementRule] = []
+            try:
+                for line in active.read_text(encoding="utf-8").splitlines():
+                    rule = parse_replacement_entry(line)
+                    if rule is not None:
+                        parsed_rules.append(rule)
+                self._sig = sig
+                self._active_path = active
+                self._rules = tuple(parsed_rules)
+                _LOGGER.info(
+                    "Loaded %d replacement rules from %s",
+                    len(self._rules),
+                    active,
+                )
+            except OSError as err:
+                _LOGGER.warning("Failed to read %s: %s", active, err)
+        return self._rules
+
+
+class TranscriptJsonlLogger:
+    """Fail-open JSONL transcript logger with 1-generation size-based rotation."""
+
+    def __init__(self, path: Path, enabled: bool, max_kb: int = 1024) -> None:
+        self.path = path
+        self.enabled = bool(enabled)
+        self.max_bytes = max(64, int(max_kb)) * 1024
+        self.backup_path = path.with_name(f"{path.name}.1")
+        self._lock = threading.Lock()
+        self._warned_error = False
+
+    def record(
+        self,
+        *,
+        model: str,
+        raw: str,
+        cleaned: str,
+        audio_sec: float,
+        trimmed_sec: float,
+        infer_ms: float,
+    ) -> None:
+        if not self.enabled:
+            return
+
+        entry = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "model": model,
+            "raw": raw,
+            "cleaned": cleaned,
+            "changed": cleaned != raw,
+            "audio_sec": round(float(audio_sec), 2),
+            "trimmed_sec": round(float(trimmed_sec), 2),
+            "infer_ms": int(round(float(infer_ms))),
+        }
+        line_bytes = (
+            json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
+
+        try:
+            with self._lock:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    cur_size = self.path.stat().st_size
+                except FileNotFoundError:
+                    cur_size = 0
+                if cur_size > 0 and cur_size + len(line_bytes) > self.max_bytes:
+                    os.replace(self.path, self.backup_path)
+                    _LOGGER.info(
+                        "Rotated transcript log %s -> %s (limit=%d KB)",
+                        self.path,
+                        self.backup_path,
+                        self.max_bytes // 1024,
+                    )
+                with self.path.open("ab") as fh:
+                    fh.write(line_bytes)
+                self._warned_error = False
+        except OSError as err:
+            if not self._warned_error:
+                _LOGGER.warning(
+                    "Failed to append transcript log %s (continuing without stopping STT): %s",
+                    self.path,
+                    err,
+                )
+                self._warned_error = True
+
+
+class SudachiPostProcessor:
+    """Lightweight SudachiPy (small) morphological filler remover & conservative reading fixer."""
+
+    def __init__(
+        self,
+        enable_filler: bool,
+        enable_reading_fix: bool,
+        hotwords_candidates: tuple[Path, ...] = HOTWORDS_CANDIDATES,
+        keywords_candidates: tuple[Path, ...] = KEYWORDS_CANDIDATES,
+        extra_keywords: tuple[str, ...] = (),
+        prefer_keywords: bool = True,
+    ) -> None:
+        self.enable_filler = enable_filler
+        self.enable_reading_fix = enable_reading_fix
+        self.hotwords_candidates = tuple(hotwords_candidates)
+        self.keywords_candidates = tuple(keywords_candidates)
+        self.extra_keywords = tuple(extra_keywords)
+        self.prefer_keywords = prefer_keywords
+        self.available = False
+        self._tokenizer = None
+        self._split_mode = None
+        self._lock = threading.Lock()
+        self._sources_sig: tuple | None = None
+        self._reading_map: dict[str, str] = {}
+
+        if not (enable_filler or enable_reading_fix):
+            return
+
+        t0 = time.monotonic()
+        try:
+            import sudachipy
+
+            dict_obj = sudachipy.Dictionary(dict="small")
+            if hasattr(dict_obj, "tokenizer"):
+                self._tokenizer = dict_obj.tokenizer()
+            else:
+                self._tokenizer = dict_obj.create()
+
+            if hasattr(sudachipy, "SplitMode"):
+                self._split_mode = sudachipy.SplitMode.C
+            elif hasattr(sudachipy, "Tokenizer") and hasattr(sudachipy.Tokenizer, "SplitMode"):
+                self._split_mode = sudachipy.Tokenizer.SplitMode.C
+            else:
+                self._split_mode = None
+
+            self.available = True
+            if self.enable_reading_fix:
+                self._refresh_reading_map_locked()
+            _LOGGER.info(
+                "SudachiPy (small) ready in %.0fms (filler=%s, reading_fix=%s, reading_targets=%d)",
+                (time.monotonic() - t0) * 1000.0,
+                self.enable_filler,
+                self.enable_reading_fix,
+                len(self._reading_map),
+            )
+        except Exception as err:
+            _LOGGER.warning(
+                "SudachiPy unavailable (%s); continuing with rule-based cleansing only.",
+                err,
+            )
+            self.available = False
+
+    @property
+    def reading_target_count(self) -> int:
+        return len(self._reading_map)
+
+    def _tokenize_locked(self, text: str):
+        assert self._tokenizer is not None
+        if self._split_mode is not None:
+            return self._tokenizer.tokenize(text, self._split_mode)
+        return self._tokenizer.tokenize(text)
+
+    def _morpheme_reading(self, m) -> str:
+        reading = ""
+        try:
+            reading = m.reading_form() or ""
+        except Exception:
+            reading = ""
+        if not reading or reading == "*":
+            reading = _hiragana_to_katakana(m.surface())
+        return reading
+
+    def _register_phrase_locked(self, new_map: dict[str, str], phrase: str) -> None:
+        morphemes = self._tokenize_locked(phrase)
+        raw_reading = "".join(self._morpheme_reading(m) for m in morphemes)
+        key = _normalize_reading_key(raw_reading)
+        if len(key) >= 3 and _RE_PURE_KATAKANA.match(key):
+            new_map.setdefault(key, phrase)
+
+    def _register_keyword_entries_locked(
+        self,
+        new_map: dict[str, str],
+        entries: list[tuple[str, list[str]]],
+    ) -> None:
+        for written, explicit_readings in entries:
+            for r in explicit_readings:
+                key = _normalize_reading_key(r)
+                if len(key) >= 3 and _RE_PURE_KATAKANA.match(key):
+                    new_map.setdefault(key, written)
+            self._register_phrase_locked(new_map, written)
+
+    def _refresh_reading_map_locked(self) -> None:
+        if not (self.available and self.enable_reading_fix):
+            return
+
+        hw_path, hw_sig = _file_sig(self.hotwords_candidates)
+        kw_path, kw_sig = _file_sig(self.keywords_candidates)
+        combined_sig = (hw_sig, kw_sig, self.extra_keywords)
+
+        if combined_sig == self._sources_sig:
+            return
+
+        hw_phrases = _parse_hotword_phrases(hw_path) if hw_path is not None else []
+        kw_file_lines: list[str] = []
+        if kw_path is not None:
+            try:
+                kw_file_lines = kw_path.read_text(encoding="utf-8").splitlines()
+            except OSError as err:
+                _LOGGER.warning("Failed to read keywords from %s: %s", kw_path, err)
+        kw_entries = _parse_keyword_entries(list(self.extra_keywords) + kw_file_lines)
+
+        new_map: dict[str, str] = {}
+        if self.prefer_keywords:
+            self._register_keyword_entries_locked(new_map, kw_entries)
+            for phrase in hw_phrases:
+                self._register_phrase_locked(new_map, phrase)
+        else:
+            for phrase in hw_phrases:
+                self._register_phrase_locked(new_map, phrase)
+            self._register_keyword_entries_locked(new_map, kw_entries)
+
+        self._sources_sig = combined_sig
+        self._reading_map = new_map
+        _LOGGER.debug(
+            "Sudachi reading-fix table loaded (%d entries; keywords=%s, hotwords=%s)",
+            len(self._reading_map),
+            kw_path,
+            hw_path,
+        )
+
+    @staticmethod
+    def _is_filler_morpheme(surface: str, normalized: str, pos: tuple[str, ...]) -> bool:
+        if not pos:
+            return False
+        if surface in _SUDACHI_PROTECTED_TOKENS or normalized in _SUDACHI_PROTECTED_TOKENS:
+            return False
+
+        pos0 = pos[0] if len(pos) > 0 else ""
+        pos1 = pos[1] if len(pos) > 1 else ""
+
+        if pos0 == "感動詞" and pos1 == "フィラー":
+            return True
+
+        if pos0 == "感動詞" and (
+            surface in _SUDACHI_HESITATION_INTERJECTIONS
+            or normalized in _SUDACHI_HESITATION_INTERJECTIONS
+        ):
+            return True
+
+        return False
+
+    def process(self, text: str) -> str:
+        if not text or not self.available:
+            return text
+
+        t0 = time.monotonic()
+        with self._lock:
+            if self.enable_reading_fix:
+                self._refresh_reading_map_locked()
+
+            morphemes = list(self._tokenize_locked(text))
+            if not morphemes:
+                return text
+
+            dropped_fillers: list[str] = []
+            kept: list[tuple[str, str, tuple[str, ...]]] = []
+
+            if self.enable_filler:
+                just_dropped = False
+                for m in morphemes:
+                    surf = m.surface()
+                    norm = m.normalized_form() if hasattr(m, "normalized_form") else surf
+                    pos = tuple(m.part_of_speech())
+                    if self._is_filler_morpheme(surf, norm, pos):
+                        dropped_fillers.append(surf)
+                        just_dropped = True
+                        continue
+                    if just_dropped and surf in ("ー", "、", ",", "…", " ", "\u3000"):
+                        continue
+                    just_dropped = False
+                    kept.append((surf, self._morpheme_reading(m), pos))
+            else:
+                for m in morphemes:
+                    kept.append((m.surface(), self._morpheme_reading(m), tuple(m.part_of_speech())))
+
+            reading_fixes: list[str] = []
+            if self.enable_reading_fix and self._reading_map and kept:
+                out_surfaces: list[str] = []
+                n = len(kept)
+                i = 0
+                while i < n:
+                    surf_i, _, pos_i = kept[i]
+                    pos0 = pos_i[0] if pos_i else ""
+                    matched_span = 0
+                    replacement_word = ""
+
+                    if pos0 not in ("助詞", "助動詞", "補助記号", "記号", "空白"):
+                        max_span = min(3, n - i)
+                        for span in range(max_span, 0, -1):
+                            last_pos0 = kept[i + span - 1][2][0] if kept[i + span - 1][2] else ""
+                            if span > 1 and last_pos0 in ("補助記号", "記号", "空白"):
+                                continue
+                            span_surf = "".join(kept[k][0] for k in range(i, i + span))
+                            span_read = "".join(kept[k][1] for k in range(i, i + span))
+                            key = _normalize_reading_key(span_read)
+                            if len(key) >= 3 and key in self._reading_map:
+                                canonical = self._reading_map[key]
+                                if span_surf != canonical:
+                                    matched_span = span
+                                    replacement_word = canonical
+                                    reading_fixes.append(f"{span_surf}->{canonical}")
+                                break
+
+                    if matched_span > 0:
+                        out_surfaces.append(replacement_word)
+                        i += matched_span
+                    else:
+                        out_surfaces.append(surf_i)
+                        i += 1
+                result = "".join(out_surfaces)
+            else:
+                result = "".join(item[0] for item in kept)
+
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        if dropped_fillers or reading_fixes:
+            _LOGGER.debug(
+                "Sudachi post-process in %.2fms: dropped_fillers=%s, reading_fixes=%s",
+                elapsed_ms,
+                dropped_fillers,
+                reading_fixes,
+            )
+        return result
+
+
+def build_text_cleaner_config(opts: dict[str, Any]) -> TextCleanerConfig:
+    """Build normalized filler lists and base replacement rules from add-on options."""
+    normalize_text = bool(opts.get("normalize_text", True))
+    sudachi_filler = bool(opts.get("sudachi_filler", True))
+    sudachi_reading_fix = bool(opts.get("sudachi_reading_fix", True))
+    strip_leading_fillers = bool(opts.get("strip_leading_fillers", False))
+
+    raw_fillers = opts.get("leading_fillers", DEFAULT_LEADING_FILLERS)
+    if isinstance(raw_fillers, str):
+        raw_fillers = [x.strip() for x in raw_fillers.split(",") if x.strip()]
+    elif not isinstance(raw_fillers, list):
+        raw_fillers = list(DEFAULT_LEADING_FILLERS)
+
+    unconditional: list[str] = []
+    pause_required: list[str] = []
+    for item in raw_fillers:
+        token = unicodedata.normalize("NFKC", str(item)).strip()
+        if not token:
+            continue
+        if token.endswith(("、", ",", "。", " ")):
+            base = token.rstrip("、,。 ").strip()
+            if base and base not in pause_required:
+                pause_required.append(base)
+        elif len(token) == 1:
+            if token not in pause_required:
+                pause_required.append(token)
+        else:
+            if token not in unconditional:
+                unconditional.append(token)
+
+    unconditional.sort(key=len, reverse=True)
+    pause_required.sort(key=len, reverse=True)
+
+    rules: list[ReplacementRule] = []
+    raw_repls = opts.get("replacements", [])
+    if isinstance(raw_repls, str):
+        raw_repls = [x.strip() for x in raw_repls.splitlines() if x.strip()]
+    elif not isinstance(raw_repls, list):
+        raw_repls = []
+
+    for entry in raw_repls:
+        parsed = parse_replacement_entry(str(entry))
+        if parsed is not None:
+            rules.append(parsed)
+
+    return TextCleanerConfig(
+        normalize_text=normalize_text,
+        sudachi_filler=sudachi_filler,
+        sudachi_reading_fix=sudachi_reading_fix,
+        strip_leading_fillers=strip_leading_fillers,
+        unconditional_fillers=tuple(unconditional),
+        pause_fillers=tuple(pause_required),
+        base_replacements=tuple(rules),
+    )
 
 
 def load_active_keywords(
@@ -316,50 +845,79 @@ def load_active_keywords(
 def clean_transcript(
     text: str,
     cfg: TextCleanerConfig,
-    replacements: list[ReplacementRule],
+    sudachi: SudachiPostProcessor | None = None,
+    replace_watcher: HotReloadReplaceRules | None = None,
 ) -> str:
-    if not text:
+    """Apply Japanese post-STT cleansing (exact Kanaria v0.5.0 pipeline order):
+    NFKC -> Sudachi (POS fillers + reading fix) -> Layer 2 leading fillers
+    -> Layer 1 punctuation/space norm -> Layer 3 replacement dictionary.
+    """
+    s = text.strip()
+    if not s:
         return ""
 
-    out = text.strip()
+    if cfg.normalize_text:
+        s = unicodedata.normalize("NFKC", s)
 
-    # Layer 2 before punctuation removal so pause-delimited fillers like "お、" work reliably
-    if cfg.strip_leading_fillers and cfg.filler_patterns:
-        work = unicodedata.normalize("NFKC", out)
+    # Sudachi morphological filler removal & conservative reading-based auto-fix
+    if sudachi is not None and sudachi.available:
+        s = sudachi.process(s).strip()
+        if not s:
+            return ""
+
+    # Layer 2: Supplementary leading filler removal BEFORE stripping commas/spaces
+    if cfg.strip_leading_fillers and (cfg.unconditional_fillers or cfg.pause_fillers):
         for _ in range(3):
             changed = False
-            for pat in cfg.filler_patterns:
-                new_work = pat.sub("", work, count=1).lstrip()
-                if new_work != work and new_work:
-                    work = new_work
-                    changed = True
-                    break
+            for filler in cfg.pause_fillers:
+                if s.startswith(filler):
+                    rest = s[len(filler) :]
+                    if rest and rest[0] in ("、", ",", " ", "\u3000"):
+                        candidate = rest.lstrip("、, \u3000")
+                        if candidate:
+                            s = candidate
+                            changed = True
+                            break
+            if changed:
+                continue
+
+            for filler in cfg.unconditional_fillers:
+                if s.startswith(filler):
+                    rest = s[len(filler) :]
+                    candidate = rest.lstrip("、, \u3000")
+                    if candidate:
+                        s = candidate
+                        changed = True
+                        break
             if not changed:
                 break
-        out = work
 
-    # Layer 1: NFKC + punctuation removal + Japanese whitespace cleanup
+    # Layer 1: Mechanical normalization (punctuation & whitespace)
     if cfg.normalize_text:
-        out = unicodedata.normalize("NFKC", out)
-        out = _PUNCT_STRIP_RE.sub("", out)
-        out = _PERIOD_NON_DECIMAL_RE.sub("", out)
-        out = _SPACE_BETWEEN_JP_RE.sub("", out)
-        out = _SPACE_BEFORE_JP_RE.sub("", out)
-        out = _SPACE_AFTER_JP_RE.sub("", out)
-        out = _MULTI_SPACE_RE.sub(" ", out).strip()
+        s = _RE_PUNCT_STRIP.sub("", s)
+        s = _RE_NON_DECIMAL_DOT.sub("", s)
+        s = _RE_NON_NUM_COMMA.sub("", s)
+        s = _RE_SPACE_AROUND_JP.sub("", s)
+        s = _RE_MULTI_SPACE.sub(" ", s).strip()
 
-    # Layer 3: explicit replacement dictionary
-    for rule in replacements:
-        if rule.is_regex and rule.compiled is not None:
-            out = rule.compiled.sub(rule.replacement, out)
-        else:
-            out = out.replace(rule.pattern, rule.replacement)
+    # Layer 3: User replacement dictionary (YAML + hot-reloaded /share/stt-dic/replace.tsv)
+    if s:
+        active_rules = list(cfg.base_replacements)
+        if replace_watcher is not None:
+            active_rules.extend(replace_watcher.get_rules())
+        if active_rules:
+            for rule in active_rules:
+                if rule.regex is not None:
+                    s = rule.regex.sub(rule.dst, s)
+                else:
+                    s = s.replace(rule.src, rule.dst)
+            s = s.strip()
 
-    return out.strip()
+    return s
 
 
 # ------------------------------------------------------------------------------
-# Audio conversion & adaptive silence trimming
+# Audio conversion & adaptive silence trimming (with silent-clip skip)
 # ------------------------------------------------------------------------------
 def pcm_to_16k_mono_float32(
     pcm_bytes: bytes,
@@ -371,63 +929,80 @@ def pcm_to_16k_mono_float32(
         return np.zeros(0, dtype=np.float32)
 
     if width == 2:
-        audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        audio = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
     elif width == 4:
-        audio = np.frombuffer(pcm_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
+        audio = np.frombuffer(pcm_bytes, dtype="<i4").astype(np.float32) / 2147483648.0
     elif width == 1:
         audio = (np.frombuffer(pcm_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
     else:
         raise ValueError(f"Unsupported sample width: {width}")
 
     if channels > 1:
-        usable = (len(audio) // channels) * channels
+        usable = (audio.size // channels) * channels
         audio = audio[:usable].reshape(-1, channels).mean(axis=1)
 
-    if rate != SAMPLE_RATE and len(audio) > 1:
-        target_len = max(1, int(round(len(audio) * SAMPLE_RATE / rate)))
-        x_old = np.linspace(0.0, 1.0, len(audio), endpoint=False)
-        x_new = np.linspace(0.0, 1.0, target_len, endpoint=False)
-        audio = np.interp(x_new, x_old, audio).astype(np.float32)
+    if rate != SAMPLE_RATE and audio.size > 1:
+        new_len = max(1, int(round(audio.size * SAMPLE_RATE / rate)))
+        old_idx = np.linspace(0.0, audio.size - 1, num=audio.size, dtype=np.float64)
+        new_idx = np.linspace(0.0, audio.size - 1, num=new_len, dtype=np.float64)
+        audio = np.interp(new_idx, old_idx, audio).astype(np.float32)
 
-    return audio.astype(np.float32, copy=False)
+    return np.clip(audio, -1.0, 1.0).astype(np.float32)
 
 
-def trim_and_pad_audio(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
-    """Adaptive RMS silence trimming with gentle fade and short padding."""
-    if len(audio) < int(sample_rate * 0.4):
-        return audio
+def trim_and_pad_audio(
+    samples: np.ndarray,
+    trim_silence: bool = True,
+) -> tuple[np.ndarray, bool]:
+    """Trim excessive leading/trailing silence and return (audio, has_speech)."""
+    if samples.size == 0:
+        return samples, False
 
-    frame_len = int(sample_rate * 0.02)  # 20 ms
-    num_frames = len(audio) // frame_len
-    if num_frames < 5:
-        return audio
+    peak = float(np.max(np.abs(samples)))
+    if peak < 0.0015:
+        return np.zeros(0, dtype=np.float32), False
 
-    frames = audio[: num_frames * frame_len].reshape(num_frames, frame_len)
-    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
-    peak = float(np.max(rms))
-    if peak < 1e-4:
-        return audio
+    if trim_silence and samples.size > int(SAMPLE_RATE * 0.4):
+        frame_len = int(SAMPLE_RATE * 0.020)
+        hop_len = int(SAMPLE_RATE * 0.010)
+        n_frames = 1 + max(0, (samples.size - frame_len) // hop_len)
+        if n_frames > 1:
+            idx = (
+                np.arange(frame_len)[None, :]
+                + (np.arange(n_frames) * hop_len)[:, None]
+            )
+            frames = samples[idx]
+            rms = np.sqrt(np.mean(frames * frames, axis=1))
+            noise_floor = max(float(np.percentile(rms, 20)), 0.002)
+            max_rms = float(np.max(rms))
+            threshold = min(max(noise_floor * 3.0, 0.008), max(max_rms * 0.25, 0.003))
+            active = np.flatnonzero(rms >= threshold)
+            if active.size == 0:
+                return np.zeros(0, dtype=np.float32), False
 
-    noise_floor = float(np.percentile(rms, 15))
-    threshold = max(0.004, noise_floor * 3.0, peak * 0.06)
-    active = np.where(rms >= threshold)[0]
-    if len(active) == 0:
-        return audio
+            margin = int(SAMPLE_RATE * (SPEECH_MARGIN_MS / 1000.0))
+            start_sample = max(0, int(active[0]) * hop_len - margin)
+            end_sample = min(
+                samples.size,
+                int(active[-1]) * hop_len + frame_len + margin,
+            )
+            samples = samples[start_sample:end_sample].copy()
 
-    lead_frames = 8   # 160 ms
-    trail_frames = 10  # 200 ms
-    start_f = max(0, int(active[0]) - lead_frames)
-    end_f = min(num_frames, int(active[-1]) + 1 + trail_frames)
-    trimmed = audio[start_f * frame_len : end_f * frame_len].copy()
+    fade_len = min(int(SAMPLE_RATE * (FADE_MS / 1000.0)), samples.size // 2)
+    if fade_len > 1:
+        ramp = np.linspace(0.0, 1.0, num=fade_len, dtype=np.float32)
+        samples = samples.copy()
+        samples[:fade_len] *= ramp
+        samples[-fade_len:] *= ramp[::-1]
 
-    fade_samples = min(int(sample_rate * 0.015), len(trimmed) // 4)
-    if fade_samples > 0:
-        ramp = np.linspace(0.0, 1.0, fade_samples, dtype=np.float32)
-        trimmed[:fade_samples] *= ramp
-        trimmed[-fade_samples:] *= ramp[::-1]
+    pad_len = int(SAMPLE_RATE * (PAD_SILENCE_MS / 1000.0))
+    padded = np.pad(samples, (pad_len, pad_len), mode="constant")
 
-    pad = np.zeros(int(sample_rate * 0.08), dtype=np.float32)
-    return np.concatenate([pad, trimmed, pad])
+    min_len = int(SAMPLE_RATE * MIN_DURATION_SEC)
+    if padded.size < min_len:
+        padded = np.pad(padded, (0, min_len - padded.size), mode="constant")
+
+    return padded.astype(np.float32), True
 
 
 def float32_to_wav_bytes(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -788,22 +1363,28 @@ class HaasSttEventHandler(AsyncEventHandler):
         self,
         wyoming_info: Info,
         backend: SpeechCppBackend,
+        model_name: str,
         cleaner_cfg: TextCleanerConfig,
+        sudachi: SudachiPostProcessor | None,
         base_keywords: list[str],
         keywords_watcher: HotReloadFileList,
-        replace_watcher: HotReloadFileList,
+        replace_watcher: HotReloadReplaceRules,
         trim_silence: bool,
+        transcript_logger: TranscriptJsonlLogger | None,
         *args: Any,
         **kwargs: Any,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.wyoming_info = wyoming_info
         self.backend = backend
+        self.model_name = model_name
         self.cleaner_cfg = cleaner_cfg
+        self.sudachi = sudachi
         self.base_keywords = base_keywords
         self.keywords_watcher = keywords_watcher
         self.replace_watcher = replace_watcher
         self.trim_silence = trim_silence
+        self.transcript_logger = transcript_logger
 
         self._audio_buf = bytearray()
         self._audio_rate = SAMPLE_RATE
@@ -834,23 +1415,41 @@ class HaasSttEventHandler(AsyncEventHandler):
 
         if AudioChunk.is_type(event.type):
             chunk = AudioChunk.from_event(event)
-            self._audio_rate = chunk.rate
-            self._audio_width = chunk.width
-            self._audio_channels = chunk.channels
+            if not self._audio_buf:
+                self._audio_rate = chunk.rate
+                self._audio_width = chunk.width
+                self._audio_channels = chunk.channels
             self._audio_buf.extend(chunk.audio)
             return True
 
         if AudioStop.is_type(event.type):
             pcm = bytes(self._audio_buf)
+            rate = self._audio_rate
+            width = self._audio_width
+            channels = self._audio_channels
             self._audio_buf.clear()
-            text = await asyncio.to_thread(
-                self._run_transcription,
-                pcm,
-                self._audio_rate,
-                self._audio_width,
-                self._audio_channels,
-            )
+
+            log_payload: dict[str, Any] | None = None
+            try:
+                text, log_payload = await asyncio.to_thread(
+                    self._run_transcription,
+                    pcm,
+                    rate,
+                    width,
+                    channels,
+                )
+            except Exception:
+                _LOGGER.exception("Transcription failed")
+                text = ""
+
             await self.write_event(Transcript(text=text).event())
+
+            if (
+                log_payload is not None
+                and self.transcript_logger is not None
+                and self.transcript_logger.enabled
+            ):
+                await asyncio.to_thread(self.transcript_logger.record, **log_payload)
             return True
 
         return True
@@ -861,40 +1460,47 @@ class HaasSttEventHandler(AsyncEventHandler):
         rate: int,
         width: int,
         channels: int,
-    ) -> str:
+    ) -> tuple[str, dict[str, Any] | None]:
         if not pcm_bytes:
-            return ""
+            return "", None
 
-        t0 = time.monotonic()
-        audio = pcm_to_16k_mono_float32(pcm_bytes, rate, width, channels)
-        raw_sec = len(audio) / float(SAMPLE_RATE)
+        raw_audio = pcm_to_16k_mono_float32(pcm_bytes, rate, width, channels)
+        raw_sec = raw_audio.size / float(SAMPLE_RATE)
         if raw_sec < 0.05:
-            return ""
+            _LOGGER.debug("Audio too short (%.3fs), returning empty transcript", raw_sec)
+            return "", None
 
-        if self.trim_silence:
-            audio = trim_and_pad_audio(audio, SAMPLE_RATE)
-        proc_sec = len(audio) / float(SAMPLE_RATE)
+        audio, has_speech = trim_and_pad_audio(raw_audio, trim_silence=self.trim_silence)
+        if not has_speech or audio.size == 0:
+            _LOGGER.info("Skipped %.2fs silent audio", raw_sec)
+            return "", None
 
+        proc_sec = audio.size / float(SAMPLE_RATE)
         wav_bytes = float32_to_wav_bytes(audio, SAMPLE_RATE)
         keywords = load_active_keywords(self.base_keywords, self.keywords_watcher)
-        replacements = load_active_replacements(self.cleaner_cfg, self.replace_watcher)
 
+        t_infer = time.monotonic()
         try:
             raw_text = self.backend.transcribe_wav(wav_bytes, keywords)
         except Exception as exc:
             _LOGGER.error("Transcription failed: %s", exc)
-            return ""
+            return "", None
+        infer_ms = (time.monotonic() - t_infer) * 1000.0
 
-        clean_text = clean_transcript(raw_text, self.cleaner_cfg, replacements)
-        elapsed = time.monotonic() - t0
-        rtfx = raw_sec / elapsed if elapsed > 0 else 0.0
+        clean_text = clean_transcript(
+            raw_text,
+            self.cleaner_cfg,
+            sudachi=self.sudachi,
+            replace_watcher=self.replace_watcher,
+        )
+        rtfx = raw_sec / (infer_ms / 1000.0) if infer_ms > 0 else 0.0
 
         if clean_text != raw_text:
             _LOGGER.info(
-                "Transcribed %.2fs (trimmed %.2fs) in %.2fs (RTFx=%.2f, mode=%s, quant=%s): raw=%r -> clean=%r",
+                "Transcribed %.2fs -> %.2fs audio in %.0fms (RTFx=%.2f, mode=%s, quant=%s): raw=%r -> clean=%r",
                 raw_sec,
                 proc_sec,
-                elapsed,
+                infer_ms,
                 rtfx,
                 self.backend.transcript_mode,
                 self.backend.quantization,
@@ -903,42 +1509,73 @@ class HaasSttEventHandler(AsyncEventHandler):
             )
         else:
             _LOGGER.info(
-                "Transcribed %.2fs (trimmed %.2fs) in %.2fs (RTFx=%.2f, mode=%s, quant=%s): %r",
+                "Transcribed %.2fs -> %.2fs audio in %.0fms (RTFx=%.2f, mode=%s, quant=%s): %s",
                 raw_sec,
                 proc_sec,
-                elapsed,
+                infer_ms,
                 rtfx,
                 self.backend.transcript_mode,
                 self.backend.quantization,
                 clean_text,
             )
-        return clean_text
+
+        log_payload: dict[str, Any] = {
+            "model": self.model_name,
+            "raw": raw_text,
+            "cleaned": clean_text,
+            "audio_sec": raw_sec,
+            "trimmed_sec": proc_sec,
+            "infer_ms": infer_ms,
+        }
+        return clean_text, log_payload
 
 
 async def main() -> None:
     opts = load_options()
-    level = logging.DEBUG if opts.get("debug") else logging.INFO
+    debug = bool(opts.get("debug", False))
     logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
     )
+    if debug:
+        _LOGGER.setLevel(logging.DEBUG)
     for noisy in ("httpcore", "httpcore2", "httpx", "httpx2", "filelock"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    quant = str(opts.get("quantization", "q4_k")).lower()
-    transcript_mode = str(opts.get("transcript_mode", "intended")).lower()
+    quant = str(opts.get("quantization", "q4_k")).lower().strip()
+    if quant not in QUANT_FILES:
+        quant = "q4_k"
+    transcript_mode = str(opts.get("transcript_mode", "intended")).lower().strip()
     if transcript_mode not in ("intended", "verbatim"):
         transcript_mode = "intended"
     threads = max(1, min(16, int(opts.get("threads", 2))))
     trim_silence = bool(opts.get("trim_silence", True))
     focus_mode = bool(opts.get("focus_mode", False))
+    log_transcripts = bool(opts.get("log_transcripts", False))
+    log_transcripts_max_kb = max(64, int(opts.get("log_transcripts_max_kb", 1024)))
 
     base_keywords = [
-        k for k in (opts.get("keywords") or []) if isinstance(k, str) and k.strip()
+        k.strip() for k in (opts.get("keywords") or []) if isinstance(k, str) and k.strip()
     ]
     cleaner_cfg = build_text_cleaner_config(opts)
-    keywords_watcher = HotReloadFileList(KEYWORDS_FILE)
-    replace_watcher = HotReloadFileList(REPLACE_FILE)
+    keywords_watcher = HotReloadFileList(KEYWORDS_CANDIDATES)
+    initial_kw_lines = keywords_watcher.get_lines()
+    replace_watcher = HotReloadReplaceRules(REPLACE_CANDIDATES)
+    initial_file_rules = replace_watcher.get_rules()
+    transcript_logger = TranscriptJsonlLogger(
+        path=TRANSCRIPTS_LOG_PATH,
+        enabled=log_transcripts,
+        max_kb=log_transcripts_max_kb,
+    )
+
+    sudachi = SudachiPostProcessor(
+        enable_filler=cleaner_cfg.sudachi_filler,
+        enable_reading_fix=cleaner_cfg.sudachi_reading_fix,
+        hotwords_candidates=HOTWORDS_CANDIDATES,
+        keywords_candidates=KEYWORDS_CANDIDATES,
+        extra_keywords=tuple(base_keywords),
+        prefer_keywords=True,
+    )
 
     model_path = await asyncio.to_thread(ensure_model, DATA_DIR, quant)
     focus_voice_path: Path | None = None
@@ -954,6 +1591,7 @@ async def main() -> None:
     )
     await asyncio.to_thread(backend.start)
 
+    model_name = f"haas-ja-v1.5-{quant}-{transcript_mode}"
     wyoming_info = Info(
         asr=[
             AsrProgram(
@@ -964,17 +1602,17 @@ async def main() -> None:
                     url="https://huggingface.co/third-intelligence/Haas-ja-v1.5",
                 ),
                 installed=True,
-                version="0.1.0",
+                version=ADDON_VERSION,
                 models=[
                     AsrModel(
-                        name=f"haas-ja-v1.5-{quant}",
+                        name=model_name,
                         description=f"Haas-ja-v1.5 ({quant.upper()}, {transcript_mode})",
                         attribution=Attribution(
                             name="Third Intelligence",
                             url="https://huggingface.co/third-intelligence/Haas-ja-v1.5",
                         ),
                         installed=True,
-                        languages=["ja"],
+                        languages=["ja", "ja_JP"],
                         version="1.5",
                     )
                 ],
@@ -982,8 +1620,34 @@ async def main() -> None:
         ]
     )
 
-    server = AsyncServer.from_uri(f"tcp://0.0.0.0:{WYOMING_PORT}")
-    _LOGGER.info("Ready on tcp://0.0.0.0:%d", WYOMING_PORT)
+    uri = f"tcp://0.0.0.0:{WYOMING_PORT}"
+    server = AsyncServer.from_uri(uri)
+    _LOGGER.info(
+        "Ready on %s (quant=%s, mode=%s, threads=%d, trim_silence=%s, focus=%s, "
+        "keywords=%d+%d[%s], normalize=%s, sudachi=%s[filler=%s,reading_fix=%s,targets=%d], "
+        "fillers=%d+%d, replacements=%d+%d[%s], log_transcripts=%s[%dKB])",
+        uri,
+        quant,
+        transcript_mode,
+        threads,
+        trim_silence,
+        bool(focus_voice_path),
+        len(base_keywords),
+        len(initial_kw_lines),
+        keywords_watcher.active_path or "none",
+        cleaner_cfg.normalize_text,
+        sudachi.available,
+        cleaner_cfg.sudachi_filler,
+        cleaner_cfg.sudachi_reading_fix,
+        sudachi.reading_target_count,
+        len(cleaner_cfg.unconditional_fillers) if cleaner_cfg.strip_leading_fillers else 0,
+        len(cleaner_cfg.pause_fillers) if cleaner_cfg.strip_leading_fillers else 0,
+        len(cleaner_cfg.base_replacements),
+        len(initial_file_rules),
+        replace_watcher.active_path or "none",
+        transcript_logger.enabled,
+        log_transcripts_max_kb,
+    )
 
     discovery_task = asyncio.create_task(register_supervisor_discovery(WYOMING_PORT))
     run_task = asyncio.create_task(
@@ -992,11 +1656,14 @@ async def main() -> None:
                 HaasSttEventHandler,
                 wyoming_info,
                 backend,
+                model_name,
                 cleaner_cfg,
+                sudachi,
                 base_keywords,
                 keywords_watcher,
                 replace_watcher,
                 trim_silence,
+                transcript_logger,
             )
         )
     )

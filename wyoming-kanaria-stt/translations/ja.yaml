@@ -22,7 +22,7 @@ configuration:
   hotwords_score:
     name: ホットワード加点スコア
     description: >-
-      /share/kanaria-stt/hotwords.txt で個別スコアを省略した語句に適用される既定スコア（backend=sherpa, search=beam 時のみ有効）。
+      /share/stt-dic/hotwords.txt（未配置時は旧 /share/kanaria-stt/hotwords.txt）で個別スコアを省略した語句に適用される既定スコア（backend=sherpa, search=beam 時のみ有効）。
   normalize_text:
     name: テキスト正規化（第1層）
     description: >-
@@ -34,11 +34,11 @@ configuration:
   sudachi_reading_fix:
     name: SudachiPy 読みベース自動補正
     description: >-
-      /share/kanaria-stt/hotwords.txt の登録語とカタカナ読みが一致する同音誤変換（例: 大麻→タイマー、人官→人感）を軽量に自動補正します。
+      /share/stt-dic/ 配下の hotwords.txt・keywords.txt（旧パス自動フォールバック対応）の登録語とカタカナ読みが一致する同音誤変換（例: 大麻→タイマー、人官→人感）を軽量に自動補正します。
   strip_leading_fillers:
     name: 補助ルールによる語頭フィラー除去（第2層）
     description: >-
-      SudachiPy で拾われない独自の語頭フィラーを leading_fillers のルールで補助的に除去します。
+      SudachiPy で拾われない独自の語頭フィラーを leading_fillers のルールで補助的に除去します（既定オフ）。
   leading_fillers:
     name: 語頭フィラー一覧
     description: >-
@@ -46,7 +46,15 @@ configuration:
   replacements:
     name: 置換ルール（第3層）
     description: >-
-      「変換前 => 変換後」形式で誤認識を補正します。先頭に「re:」を付けると正規表現も使えます（/share/kanaria-stt/replace.tsv は再起動なしで自動反映）。
+      「変換前 => 変換後」形式で誤認識を補正します。先頭に「re:」を付けると正規表現も使えます（/share/stt-dic/replace.tsv または旧パスを再起動なしで自動反映）。
+  log_transcripts:
+    name: 認識結果の JSONL ログ保存
+    description: >-
+      発話ごとの生出力・補正後テキスト・音声長・推論時間（ms）を /share/kanaria-stt/transcripts.jsonl に 1 行 JSON 形式で追記保存します（既定オフ・応答返送後に記録）。
+  log_transcripts_max_kb:
+    name: JSONL ログ上限サイズ（KB）
+    description: >-
+      transcripts.jsonl のローテーション上限サイズ（KB）。超過すると transcripts.jsonl.1 へ 1 世代退避します（既定 1024 KB、最大約 2 MB）。
   debug:
     name: デバッグログ
     description: >-

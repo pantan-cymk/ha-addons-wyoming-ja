@@ -9,12 +9,15 @@ Features:
   * SudachiPy morphological filler removal (handles both leading and mid-sentence fillers
     safely using POS tags without mangling words like "おっと" or "あの電気").
   * SudachiPy lightweight reading-based hotword auto-correction (exact Katakana reading
-    match against /share/kanaria-stt/hotwords.txt, e.g., 大麻 -> タイマー, 人官 -> 人感).
-  * Layer 2: Leading filler rules (supplementary YAML list).
+    match against /share/stt-dic/hotwords.txt & keywords.txt with legacy path fallback).
+  * Layer 2: Leading filler rules (supplementary YAML list, disabled by default).
   * Layer 1: Mechanical normalization (NFKC, punctuation/whitespace cleanup).
-  * Layer 3: Phrase replacement dictionary (YAML list + hot-reloaded /share/kanaria-stt/replace.tsv).
-- Optional Japanese hotwords boosting via /share/kanaria-stt/hotwords.txt (when using
-  backend=sherpa and search=beam).
+  * Layer 3: Phrase replacement dictionary (YAML list + hot-reloaded /share/stt-dic/replace.tsv
+    with fallback to /share/kanaria-stt/replace.tsv).
+- Optional Japanese hotwords boosting via /share/stt-dic/hotwords.txt (fallback:
+  /share/kanaria-stt/hotwords.txt) when using backend=sherpa and search=beam.
+- Optional fail-open JSONL transcript logging (/share/kanaria-stt/transcripts.jsonl)
+  with 1-generation size rotation, written after sending the Wyoming Transcript event.
 """
 
 from __future__ import annotations
@@ -62,6 +65,7 @@ import unicodedata
 import urllib.request
 import wave
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -76,11 +80,28 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 
 _LOGGER = logging.getLogger("wyoming_kanaria_stt")
 
+ADDON_VERSION = "0.5.0"
 DATA_DIR = Path("/data")
 OPTIONS_PATH = DATA_DIR / "options.json"
 KANARIA_REPO_DIR = Path("/app/kanaria")
-HOTWORDS_SHARE_PATH = Path("/share/kanaria-stt/hotwords.txt")
-REPLACE_SHARE_PATH = Path("/share/kanaria-stt/replace.tsv")
+
+SHARED_DIC_DIR = Path("/share/stt-dic")
+LEGACY_SHARE_DIR = Path("/share/kanaria-stt")
+LEGACY_HAAS_SHARE_DIR = Path("/share/haas-stt")
+
+HOTWORDS_CANDIDATES = (
+    SHARED_DIC_DIR / "hotwords.txt",
+    LEGACY_SHARE_DIR / "hotwords.txt",
+)
+KEYWORDS_CANDIDATES = (
+    SHARED_DIC_DIR / "keywords.txt",
+    LEGACY_HAAS_SHARE_DIR / "keywords.txt",
+)
+REPLACE_CANDIDATES = (
+    SHARED_DIC_DIR / "replace.tsv",
+    LEGACY_SHARE_DIR / "replace.tsv",
+)
+TRANSCRIPTS_LOG_PATH = LEGACY_SHARE_DIR / "transcripts.jsonl"
 
 PORT = 10300
 TARGET_RATE = 16000
@@ -187,6 +208,28 @@ class TextCleanerConfig:
     base_replacements: tuple[ReplacementRule, ...]
 
 
+def resolve_first_existing(candidates: tuple[Path, ...]) -> Path | None:
+    """Return the first existing file path from candidates (shared path first, legacy fallback)."""
+    for candidate in candidates:
+        try:
+            if candidate.exists() and candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _file_sig(candidates: tuple[Path, ...]) -> tuple[Path | None, tuple[str, int, int] | None]:
+    active = resolve_first_existing(candidates)
+    if active is None:
+        return None, None
+    try:
+        st = active.stat()
+        return active, (str(active), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None, None
+
+
 def load_options() -> dict:
     """Read Home Assistant add-on options from /data/options.json."""
     defaults = {
@@ -199,9 +242,11 @@ def load_options() -> dict:
         "normalize_text": True,
         "sudachi_filler": True,
         "sudachi_reading_fix": True,
-        "strip_leading_fillers": True,
+        "strip_leading_fillers": False,
         "leading_fillers": list(DEFAULT_LEADING_FILLERS),
         "replacements": [],
+        "log_transcripts": False,
+        "log_transcripts_max_kb": 1024,
         "debug": False,
     }
     if OPTIONS_PATH.exists():
@@ -240,6 +285,8 @@ def parse_replacement_entry(raw_entry: str) -> ReplacementRule | None:
 
     if src.startswith("re:"):
         pattern_str = src[3:].strip()
+        if not pattern_str:
+            return None
         try:
             compiled = re.compile(pattern_str)
             return ReplacementRule(raw=line, src=pattern_str, dst=dst, regex=compiled)
@@ -289,41 +336,139 @@ def _parse_hotword_phrases(raw_path: Path) -> list[str]:
     return phrases
 
 
-class HotReloadReplaceRules:
-    """Watches /share/kanaria-stt/replace.tsv and reloads automatically when updated."""
+def _parse_keyword_entries(raw_lines: list[str]) -> list[tuple[str, list[str]]]:
+    """Parse Haas-style 'written=reading1,reading2' lines into (written, [readings])."""
+    entries: list[tuple[str, list[str]]] = []
+    for raw_line in raw_lines:
+        line = str(raw_line).strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            written, readings_part = line.split("=", 1)
+            written = written.strip()
+            readings = [
+                r.strip()
+                for r in re.split(r"[,、]", readings_part)
+                if r.strip()
+            ]
+        else:
+            written = line
+            readings = []
+        if written:
+            entries.append((written, readings))
+    return entries
 
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._sig: tuple[int, int] | None = None
+
+class HotReloadReplaceRules:
+    """Watches /share/stt-dic/replace.tsv (with legacy fallback) and reloads automatically."""
+
+    def __init__(self, candidates: tuple[Path, ...] | Path) -> None:
+        if isinstance(candidates, Path):
+            self.candidates: tuple[Path, ...] = (candidates,)
+        else:
+            self.candidates = tuple(candidates)
+        self._sig: tuple[str, int, int] | None = None
+        self._active_path: Path | None = None
         self._rules: tuple[ReplacementRule, ...] = ()
 
+    @property
+    def active_path(self) -> Path | None:
+        return self._active_path
+
     def get_rules(self) -> tuple[ReplacementRule, ...]:
-        try:
-            st = self.path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
+        active, sig = _file_sig(self.candidates)
+        if active is None or sig is None:
             if self._sig is not None:
+                _LOGGER.info("Replacement dictionary removed (%s)", self._active_path)
                 self._sig = None
+                self._active_path = None
                 self._rules = ()
             return ()
 
         if sig != self._sig:
             parsed_rules: list[ReplacementRule] = []
             try:
-                for line in self.path.read_text(encoding="utf-8").splitlines():
+                for line in active.read_text(encoding="utf-8").splitlines():
                     rule = parse_replacement_entry(line)
                     if rule is not None:
                         parsed_rules.append(rule)
                 self._sig = sig
+                self._active_path = active
                 self._rules = tuple(parsed_rules)
                 _LOGGER.info(
                     "Loaded %d replacement rules from %s",
                     len(self._rules),
-                    self.path,
+                    active,
                 )
             except OSError as err:
-                _LOGGER.warning("Failed to read %s: %s", self.path, err)
+                _LOGGER.warning("Failed to read %s: %s", active, err)
         return self._rules
+
+
+class TranscriptJsonlLogger:
+    """Fail-open JSONL transcript logger with 1-generation size-based rotation."""
+
+    def __init__(self, path: Path, enabled: bool, max_kb: int = 1024) -> None:
+        self.path = path
+        self.enabled = bool(enabled)
+        self.max_bytes = max(64, int(max_kb)) * 1024
+        self.backup_path = path.with_name(f"{path.name}.1")
+        self._lock = threading.Lock()
+        self._warned_error = False
+
+    def record(
+        self,
+        *,
+        model: str,
+        raw: str,
+        cleaned: str,
+        audio_sec: float,
+        trimmed_sec: float,
+        infer_ms: float,
+    ) -> None:
+        if not self.enabled:
+            return
+
+        entry = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "model": model,
+            "raw": raw,
+            "cleaned": cleaned,
+            "changed": cleaned != raw,
+            "audio_sec": round(float(audio_sec), 2),
+            "trimmed_sec": round(float(trimmed_sec), 2),
+            "infer_ms": int(round(float(infer_ms))),
+        }
+        line_bytes = (
+            json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+        ).encode("utf-8")
+
+        try:
+            with self._lock:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    cur_size = self.path.stat().st_size
+                except FileNotFoundError:
+                    cur_size = 0
+                if cur_size > 0 and cur_size + len(line_bytes) > self.max_bytes:
+                    os.replace(self.path, self.backup_path)
+                    _LOGGER.info(
+                        "Rotated transcript log %s -> %s (limit=%d KB)",
+                        self.path,
+                        self.backup_path,
+                        self.max_bytes // 1024,
+                    )
+                with self.path.open("ab") as fh:
+                    fh.write(line_bytes)
+                self._warned_error = False
+        except OSError as err:
+            if not self._warned_error:
+                _LOGGER.warning(
+                    "Failed to append transcript log %s (continuing without stopping STT): %s",
+                    self.path,
+                    err,
+                )
+                self._warned_error = True
 
 
 class SudachiPostProcessor:
@@ -333,16 +478,22 @@ class SudachiPostProcessor:
         self,
         enable_filler: bool,
         enable_reading_fix: bool,
-        hotwords_path: Path = HOTWORDS_SHARE_PATH,
+        hotwords_candidates: tuple[Path, ...] = HOTWORDS_CANDIDATES,
+        keywords_candidates: tuple[Path, ...] = KEYWORDS_CANDIDATES,
+        extra_keywords: tuple[str, ...] = (),
+        prefer_keywords: bool = False,
     ) -> None:
         self.enable_filler = enable_filler
         self.enable_reading_fix = enable_reading_fix
-        self.hotwords_path = hotwords_path
+        self.hotwords_candidates = tuple(hotwords_candidates)
+        self.keywords_candidates = tuple(keywords_candidates)
+        self.extra_keywords = tuple(extra_keywords)
+        self.prefer_keywords = prefer_keywords
         self.available = False
         self._tokenizer = None
         self._split_mode = None
         self._lock = threading.Lock()
-        self._hotwords_sig: tuple[int, int] | None = None
+        self._sources_sig: tuple | None = None
         self._reading_map: dict[str, str] = {}
 
         if not (enable_filler or enable_reading_fix):
@@ -402,39 +553,63 @@ class SudachiPostProcessor:
             reading = _hiragana_to_katakana(m.surface())
         return reading
 
+    def _register_phrase_locked(self, new_map: dict[str, str], phrase: str) -> None:
+        morphemes = self._tokenize_locked(phrase)
+        raw_reading = "".join(self._morpheme_reading(m) for m in morphemes)
+        key = _normalize_reading_key(raw_reading)
+        # Conservative guardrails: at least 3 Katakana chars, pure Katakana only
+        if len(key) >= 3 and _RE_PURE_KATAKANA.match(key):
+            new_map.setdefault(key, phrase)
+
+    def _register_keyword_entries_locked(
+        self,
+        new_map: dict[str, str],
+        entries: list[tuple[str, list[str]]],
+    ) -> None:
+        for written, explicit_readings in entries:
+            for r in explicit_readings:
+                key = _normalize_reading_key(r)
+                if len(key) >= 3 and _RE_PURE_KATAKANA.match(key):
+                    new_map.setdefault(key, written)
+            self._register_phrase_locked(new_map, written)
+
     def _refresh_reading_map_locked(self) -> None:
         if not (self.available and self.enable_reading_fix):
             return
-        try:
-            st = self.hotwords_path.stat()
-            sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            if self._hotwords_sig is not None:
-                self._hotwords_sig = None
-                self._reading_map = {}
+
+        hw_path, hw_sig = _file_sig(self.hotwords_candidates)
+        kw_path, kw_sig = _file_sig(self.keywords_candidates)
+        combined_sig = (hw_sig, kw_sig, self.extra_keywords)
+
+        if combined_sig == self._sources_sig:
             return
 
-        if sig == self._hotwords_sig:
-            return
+        hw_phrases = _parse_hotword_phrases(hw_path) if hw_path is not None else []
+        kw_file_lines: list[str] = []
+        if kw_path is not None:
+            try:
+                kw_file_lines = kw_path.read_text(encoding="utf-8").splitlines()
+            except OSError as err:
+                _LOGGER.warning("Failed to read keywords from %s: %s", kw_path, err)
+        kw_entries = _parse_keyword_entries(list(self.extra_keywords) + kw_file_lines)
 
-        phrases = _parse_hotword_phrases(self.hotwords_path)
         new_map: dict[str, str] = {}
-        for phrase in phrases:
-            morphemes = self._tokenize_locked(phrase)
-            raw_reading = "".join(self._morpheme_reading(m) for m in morphemes)
-            key = _normalize_reading_key(raw_reading)
-            # Conservative guardrails: at least 3 Katakana chars, pure Katakana only
-            if len(key) < 3 or not _RE_PURE_KATAKANA.match(key):
-                continue
-            if key not in new_map:
-                new_map[key] = phrase
+        if self.prefer_keywords:
+            self._register_keyword_entries_locked(new_map, kw_entries)
+            for phrase in hw_phrases:
+                self._register_phrase_locked(new_map, phrase)
+        else:
+            for phrase in hw_phrases:
+                self._register_phrase_locked(new_map, phrase)
+            self._register_keyword_entries_locked(new_map, kw_entries)
 
-        self._hotwords_sig = sig
+        self._sources_sig = combined_sig
         self._reading_map = new_map
         _LOGGER.debug(
-            "Sudachi reading-fix table loaded (%d entries from %s)",
+            "Sudachi reading-fix table loaded (%d entries; hotwords=%s, keywords=%s)",
             len(self._reading_map),
-            self.hotwords_path,
+            hw_path,
+            kw_path,
         )
 
     @staticmethod
@@ -550,7 +725,7 @@ def build_text_cleaner_config(opts: dict) -> TextCleanerConfig:
     normalize_text = bool(opts.get("normalize_text", True))
     sudachi_filler = bool(opts.get("sudachi_filler", True))
     sudachi_reading_fix = bool(opts.get("sudachi_reading_fix", True))
-    strip_leading_fillers = bool(opts.get("strip_leading_fillers", True))
+    strip_leading_fillers = bool(opts.get("strip_leading_fillers", False))
 
     raw_fillers = opts.get("leading_fillers", DEFAULT_LEADING_FILLERS)
     if isinstance(raw_fillers, str):
@@ -660,7 +835,7 @@ def clean_transcript(
         s = _RE_SPACE_AROUND_JP.sub("", s)
         s = _RE_MULTI_SPACE.sub(" ", s).strip()
 
-    # Layer 3: User replacement dictionary (YAML + hot-reloaded /share/kanaria-stt/replace.tsv)
+    # Layer 3: User replacement dictionary (YAML + hot-reloaded /share/stt-dic/replace.tsv)
     if s:
         active_rules = list(cfg.base_replacements)
         if replace_watcher is not None:
@@ -703,12 +878,12 @@ def ensure_models(data_dir: Path, encoder: str) -> Path:
 
 
 def prepare_hotwords_file(
-    raw_path: Path,
+    raw_path: Path | None,
     tokens_path: Path,
     out_path: Path,
 ) -> Path | None:
     """Convert plain Japanese hotwords into space-separated token lines for sherpa-onnx."""
-    if not raw_path.exists():
+    if raw_path is None or not raw_path.exists():
         return None
 
     vocab: set[str] = set()
@@ -1078,10 +1253,9 @@ def build_engine(
     return engine
 
 
-
-
 def transcribe_pcm(
     engine,
+    model_name: str,
     pcm_bytes: bytes,
     rate: int,
     width: int,
@@ -1090,18 +1264,18 @@ def transcribe_pcm(
     cleaner_cfg: TextCleanerConfig,
     sudachi: SudachiPostProcessor | None,
     replace_watcher: HotReloadReplaceRules | None,
-) -> str:
+) -> tuple[str, dict | None]:
     """Convert, optionally trim/pad, transcribe, and cleanse Japanese output."""
     raw_samples = pcm_to_16k_mono_float32(pcm_bytes, rate, width, channels)
     raw_dur = raw_samples.size / TARGET_RATE
     if raw_dur < 0.05:
         _LOGGER.debug("Audio too short (%.3fs), returning empty transcript", raw_dur)
-        return ""
+        return "", None
 
     samples, has_speech = trim_and_pad_audio(raw_samples, trim_silence=trim_silence)
     if not has_speech or samples.size == 0:
         _LOGGER.info("Skipped %.2fs silent audio", raw_dur)
-        return ""
+        return "", None
 
     proc_dur = samples.size / TARGET_RATE
     t0 = time.monotonic()
@@ -1133,7 +1307,15 @@ def transcribe_pcm(
             engine.name,
             cleaned,
         )
-    return cleaned
+    log_payload = {
+        "model": model_name,
+        "raw": raw_text,
+        "cleaned": cleaned,
+        "audio_sec": raw_dur,
+        "trimmed_sec": proc_dur,
+        "infer_ms": elapsed_ms,
+    }
+    return cleaned, log_payload
 
 
 async def register_supervisor_discovery(port: int) -> None:
@@ -1184,22 +1366,26 @@ class KanariaSttEventHandler(AsyncEventHandler):
         self,
         wyoming_info: Info,
         engine,
+        model_name: str,
         infer_lock: asyncio.Lock,
         trim_silence: bool,
         cleaner_cfg: TextCleanerConfig,
         sudachi: SudachiPostProcessor | None,
         replace_watcher: HotReloadReplaceRules | None,
+        transcript_logger: TranscriptJsonlLogger | None,
         *args,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
         self.wyoming_info = wyoming_info
         self.engine = engine
+        self.model_name = model_name
         self.infer_lock = infer_lock
         self.trim_silence = trim_silence
         self.cleaner_cfg = cleaner_cfg
         self.sudachi = sudachi
         self.replace_watcher = replace_watcher
+        self.transcript_logger = transcript_logger
 
         self._audio = bytearray()
         self._rate = TARGET_RATE
@@ -1244,11 +1430,13 @@ class KanariaSttEventHandler(AsyncEventHandler):
             channels = self._channels
             self._audio.clear()
 
+            log_payload: dict | None = None
             try:
                 async with self.infer_lock:
-                    text = await asyncio.to_thread(
+                    text, log_payload = await asyncio.to_thread(
                         transcribe_pcm,
                         self.engine,
+                        self.model_name,
                         pcm_bytes,
                         rate,
                         width,
@@ -1263,6 +1451,13 @@ class KanariaSttEventHandler(AsyncEventHandler):
                 text = ""
 
             await self.write_event(Transcript(text=text).event())
+
+            if (
+                log_payload is not None
+                and self.transcript_logger is not None
+                and self.transcript_logger.enabled
+            ):
+                await asyncio.to_thread(self.transcript_logger.record, **log_payload)
             return True
 
         return True
@@ -1282,6 +1477,8 @@ async def main() -> None:
     threads = max(1, int(opts.get("threads", 2)))
     trim_silence = bool(opts.get("trim_silence", True))
     hotwords_score = float(opts.get("hotwords_score", 2.0))
+    log_transcripts = bool(opts.get("log_transcripts", False))
+    log_transcripts_max_kb = max(64, int(opts.get("log_transcripts_max_kb", 1024)))
     debug = bool(opts.get("debug", False))
 
     os.environ["OMP_NUM_THREADS"] = str(threads)
@@ -1298,18 +1495,26 @@ async def main() -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
     cleaner_cfg = build_text_cleaner_config(opts)
-    replace_watcher = HotReloadReplaceRules(REPLACE_SHARE_PATH)
+    replace_watcher = HotReloadReplaceRules(REPLACE_CANDIDATES)
     initial_file_rules = replace_watcher.get_rules()
+    transcript_logger = TranscriptJsonlLogger(
+        path=TRANSCRIPTS_LOG_PATH,
+        enabled=log_transcripts,
+        max_kb=log_transcripts_max_kb,
+    )
 
     sudachi = SudachiPostProcessor(
         enable_filler=cleaner_cfg.sudachi_filler,
         enable_reading_fix=cleaner_cfg.sudachi_reading_fix,
-        hotwords_path=HOTWORDS_SHARE_PATH,
+        hotwords_candidates=HOTWORDS_CANDIDATES,
+        keywords_candidates=KEYWORDS_CANDIDATES,
+        prefer_keywords=False,
     )
 
     model_dir = ensure_models(DATA_DIR, encoder)
+    active_hotwords = resolve_first_existing(HOTWORDS_CANDIDATES)
     hotwords_file = prepare_hotwords_file(
-        HOTWORDS_SHARE_PATH,
+        active_hotwords,
         model_dir / "tokens.txt",
         DATA_DIR / "hotwords_prepared.txt",
     )
@@ -1337,7 +1542,7 @@ async def main() -> None:
                 description="Fast CPU Japanese ASR (Parakeet-Inc/kanaria v1.0)",
                 attribution=attribution,
                 installed=True,
-                version="1.0",
+                version=ADDON_VERSION,
                 models=[
                     AsrModel(
                         name=model_name,
@@ -1359,8 +1564,8 @@ async def main() -> None:
 
     _LOGGER.info(
         "Ready on %s (backend=%s, encoder=%s, search=%s, threads=%d, trim_silence=%s, "
-        "hotwords=%s, normalize=%s, sudachi=%s[filler=%s,reading_fix=%s,targets=%d], "
-        "fillers=%d+%d, replacements=%d+%d)",
+        "hotwords=%s[%s], normalize=%s, sudachi=%s[filler=%s,reading_fix=%s,targets=%d], "
+        "fillers=%d+%d, replacements=%d+%d[%s], log_transcripts=%s[%dKB])",
         uri,
         engine.name,
         encoder,
@@ -1368,6 +1573,7 @@ async def main() -> None:
         threads,
         trim_silence,
         bool(hotwords_file and engine.name == "sherpa" and search == "beam"),
+        active_hotwords or "none",
         cleaner_cfg.normalize_text,
         sudachi.available,
         cleaner_cfg.sudachi_filler,
@@ -1377,6 +1583,9 @@ async def main() -> None:
         len(cleaner_cfg.pause_fillers) if cleaner_cfg.strip_leading_fillers else 0,
         len(cleaner_cfg.base_replacements),
         len(initial_file_rules),
+        replace_watcher.active_path or "none",
+        transcript_logger.enabled,
+        log_transcripts_max_kb,
     )
     run_task = asyncio.create_task(
         server.run(
@@ -1384,11 +1593,13 @@ async def main() -> None:
                 KanariaSttEventHandler,
                 wyoming_info,
                 engine,
+                model_name,
                 infer_lock,
                 trim_silence,
                 cleaner_cfg,
                 sudachi,
                 replace_watcher,
+                transcript_logger,
             )
         )
     )

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- 外部辞書の参照先を `Wyoming Haas STT` と共通の `/share/stt-dic/`（`hotwords.txt` / `replace.tsv` / `keywords.txt`）へ統合（旧 `/share/kanaria-stt/` への自動フォールバック・新パス配置時の自動切替に対応）
+- `sudachi_reading_fix` で `keywords.txt`（`表記=読み1,読み2` 形式）の明示的な読みも併用参照できるよう拡張
+- 認識結果・音声長・推論時間（ms）を応答返送後に記録するオプトイン JSONL ロガー（`log_transcripts` / `log_transcripts_max_kb`、1 世代サイズローテーション・Fail-open、出力先 `/share/kanaria-stt/transcripts.jsonl`）を追加
+- `strip_leading_fillers` の既定値を `false` に変更（SudachiPy による品詞フィラー除去を標準とし、補助ルールは任意有効化へ）
+
 ## 0.4.0
 
 - `SudachiPy`（`0.7.0`）+ `sudachidict-small`（`20261015`）を組み込み、品詞ベースのフィラー除去（`sudachi_filler`：文頭・文中対応、「おっと」「あの電気」等の誤削除防止）を追加

@@ -10,11 +10,11 @@ configuration:
   threads:
     name: CPU スレッド数
     description: >-
-      推論に使う CPU スレッド数。Pi 4 では 2〜4 の間でログの速度を見比べて調整できます。
+      推論に使う CPU スレッド数。4 コア機では 2、8 コア機（RK3588 等）では高性能コア数（4 程度）が目安です。
   trim_silence:
     name: 前後の無音トリム
     description: >-
-      発話前後の余分な無音をカットしてから推論し、遅延を短縮します。
+      発話前後の余分な無音をカットしてから推論し、遅延を短縮します（無音クリップは推論をスキップ）。
   focus_mode:
     name: フォーカスモード（話者限定認識）
     description: >-
@@ -22,26 +22,42 @@ configuration:
   keywords:
     name: カスタム語彙（表記=読み1,読み2）
     description: >-
-      Haas のカスタム語彙リスト（YAML編集で追加可）。/share/haas-stt/keywords.txt とも併用・自動リロードされます。
+      Haas のカスタム語彙リスト（YAML編集で追加可）。/share/stt-dic/keywords.txt（未配置時は旧 /share/haas-stt/keywords.txt）とも併用・自動リロードされます。
   normalize_text:
     name: テキスト正規化（第1層）
     description: >-
-      全角英数字の半角化と句読点除去を行います。Haas 本来の句読点出力を見たい場合はオフにしてください。
-  strip_leading_fillers:
-    name: ルールベース語頭フィラー除去（第2層）
+      全角英数字の半角化（NFKC）と、句読点・記号・日本語周辺スペースの除去を行います。Haas 本来の句読点出力を見たい場合はオフにしてください。
+  sudachi_filler:
+    name: SudachiPy 品詞フィラー除去
     description: >-
-      Haas の intended モードとは別に、ルールベースでも語頭フィラーを除去したい場合にオンにします。
+      SudachiPy（small辞書）の品詞情報を使い、モデル側で取り切れなかった文頭・文中のフィラー（「えーと」「あのー」等）を安全に除去します。
+  sudachi_reading_fix:
+    name: SudachiPy 読みベース自動補正
+    description: >-
+      keywords 設定および /share/stt-dic/ 配下の keywords.txt・hotwords.txt（旧パス自動フォールバック対応）の登録語とカタカナ読みが一致する同音誤変換を軽量に自動補正します。
+  strip_leading_fillers:
+    name: 補助ルールによる語頭フィラー除去（第2層）
+    description: >-
+      SudachiPy や intended モードで拾われない独自の語頭フィラーを leading_fillers のルールで補助的に除去します（既定オフ）。
   leading_fillers:
     name: 語頭フィラー一覧
     description: >-
-      第2層で除去対象にするフィラーのリスト（strip_leading_fillers がオンのとき有効）。
+      補助的に除去対象とする語頭フィラーのリスト。末尾に「、」を付けた項目や1文字の項目は直後に読点やスペースがある場合のみ除去されます。
   replacements:
     name: 置換ルール（第3層）
     description: >-
-      「変換前 => 変換後」形式で補正します（re: で正規表現可、/share/haas-stt/replace.tsv と自動マージ）。
+      「変換前 => 変換後」形式で補正します。先頭に「re:」を付けると正規表現も使えます（/share/stt-dic/replace.tsv または旧パスを再起動なしで自動反映）。
+  log_transcripts:
+    name: 認識結果の JSONL ログ保存
+    description: >-
+      発話ごとの生出力・補正後テキスト・音声長・推論時間（ms）を /share/haas-stt/transcripts.jsonl に 1 行 JSON 形式で追記保存します（既定オフ・応答返送後に記録）。
+  log_transcripts_max_kb:
+    name: JSONL ログ上限サイズ（KB）
+    description: >-
+      transcripts.jsonl のローテーション上限サイズ（KB）。超過すると transcripts.jsonl.1 へ 1 世代退避します（既定 1024 KB、最大約 2 MB）。
   debug:
     name: デバッグログ
     description: >-
-      詳細なデバッグログを出力します。
+      詳細なデバッグログ（SudachiPy の除去・補正内訳と処理時間を含む）を出力します。
 network:
   10300/tcp: Wyoming Protocol（通常は空欄のままで自動検出されます）

@@ -19,8 +19,8 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 
 | アドオン | 役割 | 使用モデル | 主な特徴 |
 | :--- | :--- | :--- | :--- |
-| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | 日本語音声認識 (STT・高速重視) | [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 | `sherpa-onnx` による CPU 高速推論、前後無音トリム、`SudachiPy` による品詞フィラー除去・読み一致補正、ホットワードブースト、`replace.tsv` 自動リロード対応 |
-| **[Wyoming Haas STT](./wyoming-haas-stt/)** | 日本語音声認識 (STT・高精度/高機能) | [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) (GGUF) | `speech.cpp` 経由で動作。モデル内蔵のフィラー・言い直し除去（`intended`）、特定話者の声に絞るフォーカスモード、`keywords.txt` / `replace.tsv` 自動リロード対応 |
+| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | 日本語音声認識 (STT・高速重視) | [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 | `sherpa-onnx` による CPU 高速推論、前後無音トリム、`SudachiPy` による品詞フィラー除去・読み一致補正、ホットワードブースト、`/share/stt-dic/` 共通辞書・JSONL ログ保存対応 |
+| **[Wyoming Haas STT](./wyoming-haas-stt/)** | 日本語音声認識 (STT・高精度/高機能) | [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) (GGUF) | `speech.cpp` 経由で動作。モデル内蔵のフィラー・言い直し除去（`intended`）、特定話者フォーカスモード、Kanaria 共通の `SudachiPy` 後処理・`/share/stt-dic/` 辞書・JSONL ログ保存対応 |
 | **[Wyoming Chibi TTS](./wyoming-chibi-tts/)** | 日本語音声合成 (TTS) | [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) + [chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 24 kHz・超軽量日本語音声合成（話者 `mio` / `yamato`）、話速調整（0.5〜2.0倍）、カスタム読み辞書対応 |
 
 ### 実測の目安（Raspberry Pi 4 8GB / aarch64 / CPU のみ）
@@ -69,7 +69,7 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 
 非 LLM（ルールベース）でタイマー・買い物リスト・アラームなどを日本語で操作するための汎用サンプルと STT 辞書テンプレートを [`examples/`](./examples/) にまとめています。
 
-- **STT 辞書サンプル**：[`kanaria-stt/hotwords.txt`](./examples/kanaria-stt/hotwords.txt) / [`kanaria-stt/replace.tsv`](./examples/kanaria-stt/replace.tsv) / [`haas-stt/keywords.txt`](./examples/haas-stt/keywords.txt)
+- **STT 共通辞書サンプル（`/share/stt-dic/`）**：[`stt-dic/hotwords.txt`](./examples/stt-dic/hotwords.txt) / [`stt-dic/keywords.txt`](./examples/stt-dic/keywords.txt) / [`stt-dic/replace.tsv`](./examples/stt-dic/replace.tsv)
 - **買い物リスト用カスタムセンテンス**：[`custom_sentences/ja/shoppinglist.yaml`](./examples/custom_sentences/ja/shoppinglist.yaml)
 - **Voice Alarms 日本語音声操作**：[`automations/voice_alarms.yaml`](./examples/automations/voice_alarms.yaml)
 - **おやすみ時アラーム確認スクリプト**：[`scripts/sleep_alarm_prompt.yaml`](./examples/scripts/sleep_alarm_prompt.yaml)

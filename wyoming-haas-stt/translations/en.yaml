@@ -14,7 +14,7 @@ configuration:
   trim_silence:
     name: Trim leading/trailing silence
     description: >-
-      Trim silence before/after speech to reduce latency.
+      Trim silence before/after speech to reduce latency and skip silent clips.
   focus_mode:
     name: Focus mode (speaker conditioning)
     description: >-
@@ -22,26 +22,42 @@ configuration:
   keywords:
     name: Custom vocabulary (written=reading1,reading2)
     description: >-
-      Haas custom vocabulary entries (also merges and hot-reloads /share/haas-stt/keywords.txt).
+      Haas custom vocabulary entries (merges and hot-reloads /share/stt-dic/keywords.txt with fallback to /share/haas-stt/keywords.txt).
   normalize_text:
     name: Normalize text (Layer 1)
     description: >-
-      Apply NFKC normalization and strip punctuation. Turn off to inspect Haas punctuation output directly.
-  strip_leading_fillers:
-    name: Rule-based leading filler removal (Layer 2)
+      Apply Unicode NFKC normalization and strip Japanese punctuation/symbols and redundant whitespace.
+  sudachi_filler:
+    name: SudachiPy POS filler removal
     description: >-
-      Additionally strip leading fillers by rules (disabled by default to evaluate Haas intended mode).
+      Use SudachiPy (small dictionary) POS tags to safely remove remaining leading and mid-sentence fillers without mangling normal words.
+  sudachi_reading_fix:
+    name: SudachiPy reading-based auto-fix
+    description: >-
+      Conservatively auto-correct homophones whose Katakana reading matches 3+ char entries in keywords / /share/stt-dic/keywords.txt / hotwords.txt (with legacy path fallback).
+  strip_leading_fillers:
+    name: Supplementary leading filler removal (Layer 2)
+    description: >-
+      Remove custom leading hesitation words listed in leading_fillers (disabled by default).
   leading_fillers:
     name: Leading fillers list
     description: >-
-      List of leading fillers stripped when strip_leading_fillers is enabled.
+      List of custom leading fillers to strip. Single-character entries or entries ending with a comma only match when followed by a pause/space.
   replacements:
     name: Replacement rules (Layer 3)
     description: >-
-      Post-STT replacement rules in 'src => dst' format (prefix with 're:' for regex; merges /share/haas-stt/replace.tsv).
+      Post-STT replacement rules in 'src => dst' format (prefix with 're:' for regex; auto-reloads /share/stt-dic/replace.tsv with fallback to /share/haas-stt/replace.tsv).
+  log_transcripts:
+    name: Save transcript JSONL log
+    description: >-
+      Append raw/cleaned transcripts, audio durations, and inference latency (ms) to /share/haas-stt/transcripts.jsonl after sending the Wyoming response (off by default).
+  log_transcripts_max_kb:
+    name: Max transcript log size (KB)
+    description: >-
+      Rotation size limit in KB for transcripts.jsonl (rotates 1 generation to transcripts.jsonl.1; default 1024 KB).
   debug:
     name: Debug logging
     description: >-
-      Enable verbose debug logging.
+      Enable verbose debug logging (including SudachiPy filler/reading-fix timings).
 network:
   10300/tcp: Wyoming Protocol (leave blank for automatic Supervisor discovery)

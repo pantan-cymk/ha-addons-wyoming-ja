@@ -1,5 +1,5 @@
 name: "Wyoming Haas STT"
-version: "0.1.0"
+version: "0.2.0"
 slug: "wyoming_haas_stt"
 description: "Haas-ja-v1.5 (GGUF / speech.cpp) をローカルCPUで動かす日本語Wyoming STTサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-haas-stt"
@@ -28,6 +28,8 @@ options:
   focus_mode: false
   keywords: []
   normalize_text: true
+  sudachi_filler: true
+  sudachi_reading_fix: true
   strip_leading_fillers: false
   leading_fillers:
     - "えっと"
@@ -46,6 +48,8 @@ options:
     - "え、"
     - "あの、"
   replacements: []
+  log_transcripts: false
+  log_transcripts_max_kb: 1024
   debug: false
 schema:
   quantization: "list(q4_k|q5_k|q6_k|q8_0|f16)"
@@ -56,9 +60,13 @@ schema:
   keywords:
     - str
   normalize_text: bool
+  sudachi_filler: bool
+  sudachi_reading_fix: bool
   strip_leading_fillers: bool
   leading_fillers:
     - str
   replacements:
     - str
+  log_transcripts: bool
+  log_transcripts_max_kb: "int(64,102400)"
   debug: bool

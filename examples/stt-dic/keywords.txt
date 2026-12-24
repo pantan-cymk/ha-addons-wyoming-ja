@@ -1,0 +1,9 @@
+# /share/stt-dic/keywords.txt
+# 1行に1語、「表記=読み1,読み2」形式で記述します。
+# Wyoming Haas STT ではアドオン再起動なしで自動リロードされます。
+# ※ Kanaria / Haas 両方の SudachiPy 読みベース自動補正（sudachi_reading_fix）にも併用されます。
+
+タイマー=タイマー,タイマ
+ショッピングリスト=ショッピングリスト
+買い物リスト=カイモノリスト
+Home Assistant=ホームアシスタント

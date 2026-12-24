@@ -52,10 +52,15 @@ RUN ldconfig && speech --version
 
 WORKDIR /app
 
+# Wyoming / HuggingFace / NumPy に加え、Kanaria と共通の SudachiPy (品詞フィラー除去・読み補正) を導入
+# ※ SudachiPy 0.7.x は辞書形式 V1 のため sudachidict-small>=20260723.1 と組み合わせてバージョン固定
 RUN pip install \
       "wyoming>=1.6.0,<2" \
       "huggingface_hub>=0.25.0,<2" \
-      "numpy>=1.26.0,<3"
+      "numpy>=1.26.0,<3" \
+      "sudachipy==0.7.0" \
+      "sudachidict-small==20261015" \
+    && python -c "from sudachipy import Dictionary; tok = Dictionary(dict='small').tokenizer(); assert len(tok.tokenize('えーと、明日の天気は？')) > 0"
 
 COPY server.py /app/server.py
 

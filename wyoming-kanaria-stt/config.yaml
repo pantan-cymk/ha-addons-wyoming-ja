@@ -1,5 +1,5 @@
 name: "Wyoming Kanaria STT"
-version: "0.4.0"
+version: "0.5.0"
 slug: "wyoming_kanaria_stt"
 description: "CPUで高速に動く日本語音声認識 (Parakeet-Inc/kanaria v1.0) のWyomingサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-kanaria-stt"
@@ -29,7 +29,7 @@ options:
   normalize_text: true
   sudachi_filler: true
   sudachi_reading_fix: true
-  strip_leading_fillers: true
+  strip_leading_fillers: false
   leading_fillers:
     - "えっと"
     - "えーっと"
@@ -47,6 +47,8 @@ options:
     - "え、"
     - "あの、"
   replacements: []
+  log_transcripts: false
+  log_transcripts_max_kb: 1024
   debug: false
 schema:
   backend: "list(sherpa|official)"
@@ -63,4 +65,6 @@ schema:
     - str
   replacements:
     - str
+  log_transcripts: bool
+  log_transcripts_max_kb: "int(64,102400)"
   debug: bool

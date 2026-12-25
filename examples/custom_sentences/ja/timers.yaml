@@ -2,6 +2,8 @@ language: "ja"
 expansion_rules:
   timer_tail: "([の]タイマー[を]((セット|設定|開始|スタート)[して]|かけて)|[の]タイマー|[を](計って|測って|はかって))[、]"
   timer_after: "([に|で]((セット|設定|開始|スタート)[して]|かけて)|[に](して|すると)|[に|で]リセット[して])[、]"
+  timer_pause_verb: "((一時停止|ポーズ|ストップ)[して|した|している|します]|(一旦|いったん|ちょっと|少し)(止めて|停止して)|一時的に止めて)[、]"
+  timer_unpause_verb: "((再開|再スタート|続行)[して|した|している|します]|続けて|もう一度動かして)[、]"
 
 intents:
   HassStartTimer:
@@ -29,6 +31,23 @@ intents:
           - "タイマー[を]{minutes}分半<timer_after>"
         slots:
           seconds: 30
+
+  HassPauseTimer:
+    data:
+      - sentences:
+          - "[この](タイマー|たいま)[を|は]<timer_pause_verb>"
+          - "{hours:start_hours}時間[の](タイマー|たいま)[を|は]<timer_pause_verb>"
+          - "{minutes:start_minutes}分[の](タイマー|たいま)[を|は]<timer_pause_verb>"
+          - "{seconds:start_seconds}秒[の](タイマー|たいま)[を|は]<timer_pause_verb>"
+
+  HassUnpauseTimer:
+    data:
+      - sentences:
+          - "[この|一時停止中の|止まっている|止まってる](タイマー|たいま)[を|は]<timer_unpause_verb>"
+          - "[この](タイマー|たいま)の続き[を|から](やって|開始して|スタートして|動かして)[、]"
+          - "{hours:start_hours}時間[の](タイマー|たいま)[を|は]<timer_unpause_verb>"
+          - "{minutes:start_minutes}分[の](タイマー|たいま)[を|は]<timer_unpause_verb>"
+          - "{seconds:start_seconds}秒[の](タイマー|たいま)[を|は]<timer_unpause_verb>"
 
   HassCancelTimer:
     data:
@@ -67,6 +86,10 @@ responses:
         {% set m = slots.minutes | string | trim if slots.minutes is defined and slots.minutes is not none else '' %}
         {% set s = slots.seconds | string | trim if slots.seconds is defined and slots.seconds is not none else '' %}
         {{ (h ~ '時間' if h not in ['', '0', 'None'] else '') ~ (m ~ '分' if m not in ['', '0', 'None'] else '') ~ (s ~ '秒' if s not in ['', '0', 'None'] else '') }}のタイマーをセットしました。
+    HassPauseTimer:
+      default: "タイマーを一時停止しました。"
+    HassUnpauseTimer:
+      default: "タイマーを再開しました。"
     HassCancelTimer:
       default: "タイマーをキャンセルしました。"
     HassTimerStatus:

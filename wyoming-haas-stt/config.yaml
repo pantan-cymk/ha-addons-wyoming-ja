@@ -1,5 +1,5 @@
 name: "Wyoming Haas STT"
-version: "0.2.0"
+version: "0.3.0"
 slug: "wyoming_haas_stt"
 description: "Haas-ja-v1.5 (GGUF / speech.cpp) をローカルCPUで動かす日本語Wyoming STTサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-haas-stt"
@@ -10,6 +10,7 @@ startup: application
 boot: manual
 discovery:
   - wyoming
+homeassistant_api: true
 backup_exclude:
   - "models"
   - "voices"
@@ -30,6 +31,10 @@ options:
   normalize_text: true
   sudachi_filler: true
   sudachi_reading_fix: true
+  sudachi_fuzzy_fix: true
+  sync_ha_entities: true
+  ha_sync_interval_min: 30
+  ha_sync_max_terms: 60
   strip_leading_fillers: false
   leading_fillers:
     - "えっと"
@@ -62,6 +67,10 @@ schema:
   normalize_text: bool
   sudachi_filler: bool
   sudachi_reading_fix: bool
+  sudachi_fuzzy_fix: bool
+  sync_ha_entities: bool
+  ha_sync_interval_min: "int(5,1440)"
+  ha_sync_max_terms: "int(10,300)"
   strip_leading_fillers: bool
   leading_fillers:
     - str

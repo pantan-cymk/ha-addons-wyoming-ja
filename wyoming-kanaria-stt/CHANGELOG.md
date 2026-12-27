@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Home Assistant Supervisor WebSocket API（`homeassistant_api: true`）経由で **Assist 公開（Expose）エンティティ名・エイリアス・エリア名** を自動同期する `HaEntitySyncManager` を追加（`sync_ha_entities` / `ha_sync_interval_min` / `ha_sync_max_terms` / `ha_sync_hotwords_score`、`/data/ha_entities_cache.json` キャッシュ・コールドブート自動リトライ・Fail-open 対応）
+- `SudachiPostProcessor` に `rapidfuzz` による **5 モーラ以上・編集距離 1・一意一致・助詞境界ガード付き音韻ファジー補正**（`sudachi_fuzzy_fix`）を追加し、完全一致の探索幅も最大 4 形態素へ拡大（例：`湾岸電池`→`マンガン電池`、`ヒーリングライト`→`シーリングライト`、`音量`→`完了` 等の短語誤爆は 5 モーラ下限で遮断）
+- 前後無音パディング `PAD_SILENCE_MS` を Parapper / `speech.cpp` 検証推奨値の **320 ms**（+ 10 ms フェード）へ更新
+- `Dockerfile` で `onnxruntime>=1.23.0,<1.25` に上限固定し、`official` バックエンド＋x86_64（Intel N100 / AMD 等）における ORT 1.25.0+ の動的 INT8 MatMul 性能退行を予防
+
 ## 0.5.0
 
 - 外部辞書の参照先を `Wyoming Haas STT` と共通の `/share/stt-dic/`（`hotwords.txt` / `replace.tsv` / `keywords.txt`）へ統合（旧 `/share/kanaria-stt/` への自動フォールバック・新パス配置時の自動切替に対応）

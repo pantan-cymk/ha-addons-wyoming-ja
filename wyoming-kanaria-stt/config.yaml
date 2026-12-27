@@ -1,5 +1,5 @@
 name: "Wyoming Kanaria STT"
-version: "0.5.0"
+version: "0.6.0"
 slug: "wyoming_kanaria_stt"
 description: "CPUで高速に動く日本語音声認識 (Parakeet-Inc/kanaria v1.0) のWyomingサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-kanaria-stt"
@@ -10,6 +10,7 @@ startup: application
 boot: auto
 discovery:
   - wyoming
+homeassistant_api: true
 backup_exclude:
   - "onnx"
   - ".cache"
@@ -29,6 +30,11 @@ options:
   normalize_text: true
   sudachi_filler: true
   sudachi_reading_fix: true
+  sudachi_fuzzy_fix: true
+  sync_ha_entities: true
+  ha_sync_interval_min: 30
+  ha_sync_max_terms: 80
+  ha_sync_hotwords_score: 1.5
   strip_leading_fillers: false
   leading_fillers:
     - "えっと"
@@ -60,6 +66,11 @@ schema:
   normalize_text: bool
   sudachi_filler: bool
   sudachi_reading_fix: bool
+  sudachi_fuzzy_fix: bool
+  sync_ha_entities: bool
+  ha_sync_interval_min: "int(5,1440)"
+  ha_sync_max_terms: "int(10,300)"
+  ha_sync_hotwords_score: "float(0.5,5.0)"
   strip_leading_fillers: bool
   leading_fillers:
     - str

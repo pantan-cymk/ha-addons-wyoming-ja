@@ -19,8 +19,8 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 
 | アドオン | 役割 | 使用モデル | 主な特徴 |
 | :--- | :--- | :--- | :--- |
-| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | 日本語音声認識 (STT・高速重視) | [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 | `sherpa-onnx` による CPU 高速推論、前後無音トリム、`SudachiPy` による品詞フィラー除去・読み一致補正、ホットワードブースト、`/share/stt-dic/` 共通辞書・JSONL ログ保存対応 |
-| **[Wyoming Haas STT](./wyoming-haas-stt/)** | 日本語音声認識 (STT・高精度/高機能) | [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) (GGUF) | `speech.cpp` 経由で動作。モデル内蔵のフィラー・言い直し除去（`intended`）、特定話者フォーカスモード、Kanaria 共通の `SudachiPy` 後処理・`/share/stt-dic/` 辞書・JSONL ログ保存対応 |
+| **[Wyoming Kanaria STT](./wyoming-kanaria-stt/)** | 日本語音声認識 (STT・高速重視) | [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria) v1.0 | `sherpa-onnx` による CPU 高速推論、前後無音トリム、`SudachiPy` 品詞フィラー除去・読み/1モーラ音韻ファジー補正、HA 公開エンティティ自動同期、ホットワードブースト、`/share/stt-dic/` 共通辞書・JSONL ログ保存対応 |
+| **[Wyoming Haas STT](./wyoming-haas-stt/)** | 日本語音声認識 (STT・高精度/高機能) | [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5) (GGUF) | `speech.cpp`（ネイティブ ISA 最適化ビルド）経由で動作。モデル内蔵のフィラー・言い直し除去（`intended`）、特定話者フォーカスモード、HA 公開エンティティ自動同期（再起動不要）、Kanaria 共通の `SudachiPy`＋1モーラ音韻ファジー補正・`/share/stt-dic/` 辞書・JSONL ログ保存対応 |
 | **[Wyoming Chibi TTS](./wyoming-chibi-tts/)** | 日本語音声合成 (TTS) | [simulacra-inc/chibi-tts](https://huggingface.co/simulacra-inc/chibi-tts) + [chibi-yomi](https://huggingface.co/simulacra-inc/chibi-yomi) | 24 kHz・超軽量日本語音声合成（話者 `mio` / `yamato`）、話速調整（0.5〜2.0倍）、カスタム読み辞書対応 |
 
 ### 実測の目安（Raspberry Pi 4 8GB / aarch64 / CPU のみ）
@@ -84,6 +84,7 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 
 - **Kanaria v1.0**: [Parakeet-Inc/kanaria](https://huggingface.co/Parakeet-Inc/kanaria)（Apache License 2.0）
 - **sherpa-onnx**: [k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache License 2.0）
+- **RapidFuzz**: [rapidfuzz/RapidFuzz](https://github.com/rapidfuzz/RapidFuzz)（MIT License）
 - **SudachiPy / SudachiDict**: [WorksApplications/sudachi.rs](https://github.com/WorksApplications/sudachi.rs) / [SudachiDict](https://github.com/WorksApplications/SudachiDict)（Apache License 2.0）
 - **Haas-ja-v1.5**: [third-intelligence/Haas-ja-v1.5](https://huggingface.co/third-intelligence/Haas-ja-v1.5)（Apache License 2.0） / GGUF: [sakasegawa/Haas-ja-v1.5-GGUF](https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF)
 - **speech.cpp**: [nyosegawa/speech.cpp](https://github.com/nyosegawa/speech.cpp)（MIT License）

@@ -35,6 +35,26 @@ configuration:
     name: SudachiPy 読みベース自動補正
     description: >-
       /share/stt-dic/ 配下の hotwords.txt・keywords.txt（旧パス自動フォールバック対応）の登録語とカタカナ読みが一致する同音誤変換（例: 大麻→タイマー、人官→人感）を軽量に自動補正します。
+  sudachi_fuzzy_fix:
+    name: SudachiPy 1モーラ音韻ファジー補正
+    description: >-
+      sudachi_reading_fix の完全一致で拾えなかった 5 モーラ以上の登録語・公開エンティティに対し、カタカナ編集距離 1 かつ一意一致の誤認識（例: 湾岸電池→マンガン電池、ヒーリングライト→シーリングライト）を安全に補正します。
+  sync_ha_entities:
+    name: Home Assistant 公開エンティティ自動同期
+    description: >-
+      Supervisor WebSocket API 経由で Assist に公開（Expose）されたデバイス名・エイリアス・エリア名のみを自動取得し、読み補正と次回起動時のホットワードブーストへ反映します（手動辞書が常に優先）。
+  ha_sync_interval_min:
+    name: HA エンティティ同期間隔（分）
+    description: >-
+      Home Assistant から公開エンティティ一覧を再取得する間隔（分）。初回は起動直後にリトライ付きで同期します（既定 30 分）。
+  ha_sync_max_terms:
+    name: HA 自動同期語彙の上限数
+    description: >-
+      自動同期で取り込む公開エンティティ・エイリアス・エリア名の最大語数（既定 80 語）。
+  ha_sync_hotwords_score:
+    name: HA 自動同期語のホットワード加点スコア
+    description: >-
+      自動同期された公開エンティティに適用する sherpa-onnx ホットワード加点スコア（手動 hotwords.txt の登録語より控えめな 1.5 が既定）。
   strip_leading_fillers:
     name: 補助ルールによる語頭フィラー除去（第2層）
     description: >-

@@ -45,7 +45,10 @@ Third Intelligence の日本語音声認識モデル **[Haas-ja-v1.5](https://hu
 実行順は `NFKC → SudachiPy（品詞フィラー除去＋読み一致補正）→ 第2層語頭フィラー補助 → 第1層記号/空白正規化 → 第3層置換辞書` で、`Wyoming Kanaria STT` と完全に統一されています。
 
 - **`sudachi_filler`**（既定: `true`）：`SudachiPy`（`sudachidict-small`）の品詞情報を使い、`intended` モードで取り切れなかったフィラーも安全に除去します（「おっと」「あの電気」「おはよう」等の誤削除防止ホワイトリスト付き）。
-- **`sudachi_reading_fix`**（既定: `true`）：`keywords` 設定および `/share/stt-dic/` 配下の `keywords.txt`・`hotwords.txt`（旧パス自動フォールバック対応）とカタカナ読み（3 文字以上）が完全一致する同音誤変換を自動補正します。
+- **`sudachi_reading_fix`**（既定: `true`）：`keywords` 設定、`/share/stt-dic/` 配下の `keywords.txt`・`hotwords.txt`（旧パス自動フォールバック対応）、および HA 自動同期語とカタカナ読み（3 文字以上・最大 4 形態素）が完全一致する同音誤変換を自動補正します。
+- **`sudachi_fuzzy_fix`**（既定: `true`）：完全一致で拾えなかった **5 モーラ以上** の語彙に限り、`rapidfuzz` でカタカナ編集距離 1 かつ一意一致する誤認識を安全に補正します（助詞境界・短語誤爆ガード付き）。
+- **`sync_ha_entities`**（既定: `true`） / **`ha_sync_interval_min`**（既定: `30`） / **`ha_sync_max_terms`**（既定: `60`）：Supervisor WebSocket API 経由で Assist に公開（Expose）されたエンティティ名・エイリアス・エリア名のみを自動取得し、Sudachi で読みを補完したうえで再起動なしに `keywords[]` と読み補正へ反映します（手動辞書が常に優先、`/data/ha_entities_cache.json` にキャッシュ）。
+  - ※ v0.2.0 以前からアップデートした場合、`homeassistant_api: true` 権限を反映させるため **アドオンの更新（リビルド）または再インストール** が 1 回必要です。
 - **`normalize_text`**（既定: `true`）：NFKC 正規化・句読点除去・日本語周辺スペース整理（小数点・長音 `ー`・ハイフン `-` は保持）。Haas 本来の句読点付き出力を見たい場合は `false` にしてください。
 - **`strip_leading_fillers`**（既定: `false`） / **`leading_fillers`**：Sudachi や `intended` モードで拾われない独自の語頭フィラーを補助的に除去したい場合のみオンにします。
 - **`replacements`** / **`/share/stt-dic/replace.tsv`**：`"変換前 => 変換後"`（`->`・タブ区切り・先頭 `re:` 正規表現対応）による最終置換。`/share/stt-dic/replace.tsv`（旧 `/share/haas-stt/replace.tsv` 自動フォールバック）は再起動不要で自動反映されます。

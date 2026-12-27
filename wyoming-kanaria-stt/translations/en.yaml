@@ -35,6 +35,26 @@ configuration:
     name: SudachiPy reading-based auto-fix
     description: >-
       Conservatively auto-correct homophones whose Katakana reading matches 3+ char entries in /share/stt-dic/hotwords.txt or keywords.txt (with legacy path fallback).
+  sudachi_fuzzy_fix:
+    name: SudachiPy 1-mora phonetic fuzzy fix
+    description: >-
+      When exact reading match misses, safely fix 1-mora Levenshtein distance typos for unique 5+ mora targets (e.g. ヒーリングライト -> シーリングライト) with edge-particle guards.
+  sync_ha_entities:
+    name: Auto-sync Assist-exposed HA entities
+    description: >-
+      Automatically fetch Assist-exposed entity names, aliases, and area names via Supervisor WebSocket API and merge them into Sudachi reading-fix and hotwords (manual dictionaries always take priority).
+  ha_sync_interval_min:
+    name: HA entity sync interval (minutes)
+    description: >-
+      Periodic refresh interval in minutes for Assist-exposed HA entities (default: 30; retries automatically on cold boot).
+  ha_sync_max_terms:
+    name: Max HA auto-synced terms
+    description: >-
+      Maximum number of Assist-exposed names/aliases/areas to sync from Home Assistant (default: 80).
+  ha_sync_hotwords_score:
+    name: Hotwords boost score for HA synced terms
+    description: >-
+      Default sherpa-onnx hotwords score applied to auto-synced HA terms (default: 1.5, gentler than manual hotwords.txt).
   strip_leading_fillers:
     name: Supplementary leading filler removal (Layer 2)
     description: >-

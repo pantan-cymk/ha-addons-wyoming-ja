@@ -80,7 +80,7 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 
 _LOGGER = logging.getLogger("wyoming_haas_stt")
 
-ADDON_VERSION = "0.2.0"
+ADDON_VERSION = "0.3.0"
 OPTIONS_PATH = Path("/data/options.json")
 DATA_DIR = Path("/data")
 
@@ -211,6 +211,7 @@ class TextCleanerConfig:
     normalize_text: bool
     sudachi_filler: bool
     sudachi_reading_fix: bool
+    sudachi_fuzzy_fix: bool
     strip_leading_fillers: bool
     unconditional_fillers: tuple[str, ...]
     pause_fillers: tuple[str, ...]
@@ -250,6 +251,10 @@ def load_options() -> dict[str, Any]:
         "normalize_text": True,
         "sudachi_filler": True,
         "sudachi_reading_fix": True,
+        "sudachi_fuzzy_fix": True,
+        "sync_ha_entities": True,
+        "ha_sync_interval_min": 30,
+        "ha_sync_max_terms": 60,
         "strip_leading_fillers": False,
         "leading_fillers": list(DEFAULT_LEADING_FILLERS),
         "replacements": [],
@@ -524,30 +529,426 @@ class TranscriptJsonlLogger:
                 self._warned_error = True
 
 
+_SMALL_KANA = frozenset("ァィゥェォャュョヮヵヶ")
+_FUZZY_MIN_MORAE = 5
+_FUZZY_SKIP_EDGE_POS = frozenset({"助詞", "助動詞", "補助記号", "記号", "空白", "接続詞"})
+_RE_ENTITY_ID_LIKE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
+_RE_PURE_DIGITS_OR_PUNCT = re.compile(r"^[0-9０-９\W_]+$")
+HA_ENTITIES_CACHE_PATH = DATA_DIR / "ha_entities_cache.json"
+HA_WS_URL = "ws://supervisor/core/websocket"
+
+try:
+    from rapidfuzz.distance import Levenshtein as _rf_levenshtein
+except Exception:
+    _rf_levenshtein = None
+
+
+def _count_morae(katakana: str) -> int:
+    """Count Japanese morae in a normalized Katakana string (small kana do not add a mora)."""
+    return sum(1 for ch in katakana if ch not in _SMALL_KANA)
+
+
+def _is_edit_distance_1(a: str, b: str) -> bool:
+    """Fast check whether Levenshtein distance between a and b is exactly 1."""
+    if a == b:
+        return False
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if _rf_levenshtein is not None:
+        return _rf_levenshtein.distance(a, b, score_cutoff=1) == 1
+    if la == lb:
+        diffs = 0
+        for ca, cb in zip(a, b):
+            if ca != cb:
+                diffs += 1
+                if diffs > 1:
+                    return False
+        return diffs == 1
+    if la > lb:
+        a, b = b, a
+        la, lb = lb, la
+    i = j = 0
+    skipped = False
+    while i < la and j < lb:
+        if a[i] == b[j]:
+            i += 1
+            j += 1
+        elif skipped:
+            return False
+        else:
+            skipped = True
+            j += 1
+    return True
+
+
+def _clean_ha_phrase(raw: object) -> str | None:
+    """Normalize and filter a Home Assistant entity/area name or alias for STT dictionaries."""
+    if not isinstance(raw, str):
+        return None
+    s = unicodedata.normalize("NFKC", raw).strip()
+    s = _RE_MULTI_SPACE.sub(" ", s)
+    if len(s) < 2 or len(s) > 24:
+        return None
+    if _RE_ENTITY_ID_LIKE.match(s) or _RE_PURE_DIGITS_OR_PUNCT.match(s):
+        return None
+    return s
+
+
+class HaAuthInvalidError(RuntimeError):
+    """Raised when Supervisor WebSocket authentication is rejected (auth_invalid)."""
+
+
+class HaEntitySyncManager:
+    """Syncs Assist-exposed entity names, aliases, and area names via Supervisor WebSocket API.
+
+    Design guarantees:
+    - Strictly Fail-open: never blocks startup or transcription if HA Core is unavailable.
+    - Persists last synced terms to /data/ha_entities_cache.json for cold-boot availability.
+    - Tracks an integer version counter so Sudachi / Haas keywords detect updates in O(1).
+    """
+
+    def __init__(
+        self,
+        enabled: bool,
+        max_terms: int = 80,
+        interval_min: int = 30,
+        cache_path: Path = HA_ENTITIES_CACHE_PATH,
+        ws_url: str = HA_WS_URL,
+    ) -> None:
+        self.enabled = enabled
+        self.max_terms = max(1, int(max_terms))
+        self.interval_sec = max(60, int(interval_min) * 60)
+        self.cache_path = cache_path
+        self.ws_url = ws_url
+        self._lock = threading.Lock()
+        self._terms: tuple[str, ...] = ()
+        self._version: int = 0
+        self._auth_failed: bool = False
+
+        if self.enabled:
+            self._load_cache()
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
+
+    def get_terms(self) -> tuple[str, ...]:
+        if not self.enabled:
+            return ()
+        with self._lock:
+            return self._terms
+
+    def _load_cache(self) -> None:
+        if not self.cache_path.exists():
+            return
+        try:
+            payload = json.loads(self.cache_path.read_text(encoding="utf-8"))
+            raw_terms = payload.get("terms") if isinstance(payload, dict) else None
+            if isinstance(raw_terms, list):
+                cleaned: list[str] = []
+                seen: set[str] = set()
+                for item in raw_terms:
+                    p = _clean_ha_phrase(item)
+                    if p and p not in seen:
+                        seen.add(p)
+                        cleaned.append(p)
+                        if len(cleaned) >= self.max_terms:
+                            break
+                if cleaned:
+                    with self._lock:
+                        self._terms = tuple(cleaned)
+                        self._version += 1
+                    _LOGGER.info(
+                        "Loaded %d cached Home Assistant Assist terms from %s",
+                        len(cleaned),
+                        self.cache_path,
+                    )
+        except Exception as err:
+            _LOGGER.warning("Failed to load HA entities cache %s: %s", self.cache_path, err)
+
+    def _save_cache(self, terms: tuple[str, ...]) -> None:
+        try:
+            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.cache_path.with_suffix(".json.tmp")
+            payload = {
+                "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "terms": list(terms),
+            }
+            tmp_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self.cache_path)
+        except OSError as err:
+            _LOGGER.warning("Failed to save HA entities cache %s: %s", self.cache_path, err)
+
+    def _set_terms(self, terms: list[str]) -> bool:
+        new_tuple = tuple(terms[: self.max_terms])
+        with self._lock:
+            if new_tuple == self._terms:
+                return False
+            self._terms = new_tuple
+            self._version += 1
+        self._save_cache(new_tuple)
+        return True
+
+    @staticmethod
+    async def _ws_call(ws, req_id: int, payload: dict) -> object:
+        msg = dict(payload)
+        msg["id"] = req_id
+        await ws.send(json.dumps(msg))
+        while True:
+            raw = await asyncio.wait_for(ws.recv(), timeout=15.0)
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                continue
+            if data.get("type") == "result" and data.get("id") == req_id:
+                if not data.get("success", False):
+                    err_info = data.get("error") or {}
+                    raise RuntimeError(
+                        f"HA WS command {payload.get('type')} failed: {err_info}"
+                    )
+                return data.get("result")
+
+    async def fetch_exposed_terms(self, token: str) -> list[str]:
+        import websockets
+
+        async with websockets.connect(
+            self.ws_url,
+            open_timeout=10,
+            close_timeout=5,
+            max_size=16 * 1024 * 1024,
+        ) as ws:
+            first = json.loads(await asyncio.wait_for(ws.recv(), timeout=10.0))
+            if first.get("type") == "auth_required":
+                await ws.send(json.dumps({"type": "auth", "access_token": token}))
+                auth_resp = json.loads(await asyncio.wait_for(ws.recv(), timeout=10.0))
+            else:
+                auth_resp = first
+
+            if auth_resp.get("type") == "auth_invalid":
+                raise HaAuthInvalidError(str(auth_resp.get("message", "auth_invalid")))
+            if auth_resp.get("type") != "auth_ok":
+                raise RuntimeError(f"Unexpected HA WS auth response: {auth_resp}")
+
+            req_id = 1
+            exposed_ids: list[str] = []
+            try:
+                expose_res = await self._ws_call(
+                    ws, req_id, {"type": "homeassistant/expose_entity/list"}
+                )
+                req_id += 1
+                exposed_map = (
+                    expose_res.get("exposed_entities", {})
+                    if isinstance(expose_res, dict)
+                    else {}
+                )
+                if isinstance(exposed_map, dict):
+                    for eid, assistants in exposed_map.items():
+                        if isinstance(assistants, dict) and assistants.get("conversation") is True:
+                            exposed_ids.append(str(eid))
+            except Exception as err:
+                _LOGGER.debug("homeassistant/expose_entity/list unavailable (%s)", err)
+
+            area_terms: list[str] = []
+            try:
+                areas_res = await self._ws_call(
+                    ws, req_id, {"type": "config/area_registry/list"}
+                )
+                req_id += 1
+                if isinstance(areas_res, list):
+                    for area in areas_res:
+                        if not isinstance(area, dict):
+                            continue
+                        for candidate in [area.get("name"), *(area.get("aliases") or [])]:
+                            p = _clean_ha_phrase(candidate)
+                            if p:
+                                area_terms.append(p)
+            except Exception as err:
+                _LOGGER.debug("config/area_registry/list unavailable (%s)", err)
+
+            primary_entity_terms: list[str] = []
+            fallback_entity_terms: list[str] = []
+            missing_name_ids: set[str] = set()
+
+            if exposed_ids:
+                entries_res = None
+                try:
+                    entries_res = await self._ws_call(
+                        ws,
+                        req_id,
+                        {
+                            "type": "config/entity_registry/get_entries",
+                            "entity_ids": exposed_ids,
+                        },
+                    )
+                    req_id += 1
+                except Exception as err:
+                    _LOGGER.debug("config/entity_registry/get_entries failed (%s)", err)
+
+                if isinstance(entries_res, dict):
+                    for eid in exposed_ids:
+                        entry = entries_res.get(eid)
+                        if not isinstance(entry, dict):
+                            missing_name_ids.add(eid)
+                            continue
+                        has_any_name = False
+                        for alias in entry.get("aliases") or []:
+                            p = _clean_ha_phrase(alias)
+                            if p:
+                                primary_entity_terms.append(p)
+                        custom_name = _clean_ha_phrase(entry.get("name"))
+                        if custom_name:
+                            primary_entity_terms.append(custom_name)
+                            has_any_name = True
+                        else:
+                            orig_name = _clean_ha_phrase(entry.get("original_name"))
+                            if orig_name:
+                                fallback_entity_terms.append(orig_name)
+                                has_any_name = True
+                        if not has_any_name:
+                            missing_name_ids.add(eid)
+                else:
+                    missing_name_ids.update(exposed_ids)
+
+            if missing_name_ids:
+                try:
+                    states_res = await self._ws_call(ws, req_id, {"type": "get_states"})
+                    req_id += 1
+                    if isinstance(states_res, list):
+                        for st in states_res:
+                            if not isinstance(st, dict):
+                                continue
+                            eid = st.get("entity_id")
+                            if eid in missing_name_ids:
+                                attrs = st.get("attributes")
+                                if isinstance(attrs, dict):
+                                    fn = _clean_ha_phrase(attrs.get("friendly_name"))
+                                    if fn:
+                                        fallback_entity_terms.append(fn)
+                except Exception as err:
+                    _LOGGER.debug("get_states fallback failed (%s)", err)
+
+            merged: list[str] = []
+            seen: set[str] = set()
+            for bucket in (primary_entity_terms, area_terms, fallback_entity_terms):
+                for phrase in bucket:
+                    if phrase not in seen:
+                        seen.add(phrase)
+                        merged.append(phrase)
+                        if len(merged) >= self.max_terms:
+                            return merged
+            return merged
+
+    async def sync_once(self) -> tuple[bool, bool]:
+        """Attempt one sync. Returns (succeeded, changed)."""
+        if not self.enabled or self._auth_failed:
+            return False, False
+        token = os.environ.get("SUPERVISOR_TOKEN")
+        if not token:
+            _LOGGER.debug("SUPERVISOR_TOKEN not set; skipping HA entity sync")
+            return False, False
+        try:
+            terms = await self.fetch_exposed_terms(token)
+        except HaAuthInvalidError as err:
+            self._auth_failed = True
+            _LOGGER.warning(
+                "Home Assistant API authentication failed (%s). "
+                "Rebuild or reinstall this add-on so Supervisor grants homeassistant_api permission; "
+                "continuing with manual dictionaries only.",
+                err,
+            )
+            return False, False
+        except ImportError:
+            self._auth_failed = True
+            _LOGGER.warning(
+                "websockets library not installed; disabling HA entity auto-sync."
+            )
+            return False, False
+        except Exception as err:
+            _LOGGER.warning("Home Assistant entity sync failed (will retry): %s", err)
+            return False, False
+
+        changed = self._set_terms(terms)
+        if changed:
+            _LOGGER.info(
+                "Synced %d Assist-exposed terms from Home Assistant (max=%d)",
+                len(self._terms),
+                self.max_terms,
+            )
+        else:
+            _LOGGER.debug(
+                "Home Assistant Assist terms unchanged (%d terms)",
+                len(self._terms),
+            )
+        return True, changed
+
+    async def run_loop(self, on_change=None) -> None:
+        """Background sync loop with cold-boot retry backoff."""
+        if not self.enabled:
+            return
+        if not os.environ.get("SUPERVISOR_TOKEN"):
+            _LOGGER.debug("SUPERVISOR_TOKEN not set; HA entity sync loop disabled")
+            return
+
+        await asyncio.sleep(3.0)
+        retry_delays = (15, 30, 60)
+        attempt = 0
+        synced_once = False
+
+        while not self._auth_failed:
+            ok, changed = await self.sync_once()
+            if ok:
+                synced_once = True
+                attempt = 0
+                if changed and on_change is not None:
+                    try:
+                        on_change(self.get_terms())
+                    except Exception as err:
+                        _LOGGER.debug("on_change callback failed: %s", err)
+                await asyncio.sleep(self.interval_sec)
+            elif self._auth_failed:
+                return
+            else:
+                if not synced_once:
+                    delay = retry_delays[min(attempt, len(retry_delays) - 1)]
+                    attempt += 1
+                    await asyncio.sleep(delay)
+                else:
+                    await asyncio.sleep(self.interval_sec)
+
+
 class SudachiPostProcessor:
-    """Lightweight SudachiPy (small) morphological filler remover & conservative reading fixer."""
+    """Lightweight SudachiPy (small) morphological filler remover & conservative reading/fuzzy fixer."""
 
     def __init__(
         self,
         enable_filler: bool,
         enable_reading_fix: bool,
+        enable_fuzzy_fix: bool = True,
         hotwords_candidates: tuple[Path, ...] = HOTWORDS_CANDIDATES,
         keywords_candidates: tuple[Path, ...] = KEYWORDS_CANDIDATES,
         extra_keywords: tuple[str, ...] = (),
-        prefer_keywords: bool = True,
+        prefer_keywords: bool = False,
+        ha_sync: HaEntitySyncManager | None = None,
     ) -> None:
         self.enable_filler = enable_filler
         self.enable_reading_fix = enable_reading_fix
+        self.enable_fuzzy_fix = enable_fuzzy_fix and enable_reading_fix
         self.hotwords_candidates = tuple(hotwords_candidates)
         self.keywords_candidates = tuple(keywords_candidates)
         self.extra_keywords = tuple(extra_keywords)
         self.prefer_keywords = prefer_keywords
+        self.ha_sync = ha_sync
         self.available = False
         self._tokenizer = None
         self._split_mode = None
         self._lock = threading.Lock()
         self._sources_sig: tuple | None = None
         self._reading_map: dict[str, str] = {}
+        self._fuzzy_entries: tuple[tuple[str, str], ...] = ()
 
         if not (enable_filler or enable_reading_fix):
             return
@@ -573,11 +974,15 @@ class SudachiPostProcessor:
             if self.enable_reading_fix:
                 self._refresh_reading_map_locked()
             _LOGGER.info(
-                "SudachiPy (small) ready in %.0fms (filler=%s, reading_fix=%s, reading_targets=%d)",
+                "SudachiPy (small) ready in %.0fms (filler=%s, reading_fix=%s, fuzzy_fix=%s, "
+                "reading_targets=%d, fuzzy_targets=%d, rapidfuzz=%s)",
                 (time.monotonic() - t0) * 1000.0,
                 self.enable_filler,
                 self.enable_reading_fix,
+                self.enable_fuzzy_fix,
                 len(self._reading_map),
+                len(self._fuzzy_entries),
+                _rf_levenshtein is not None,
             )
         except Exception as err:
             _LOGGER.warning(
@@ -588,7 +993,20 @@ class SudachiPostProcessor:
 
     @property
     def reading_target_count(self) -> int:
-        return len(self._reading_map)
+        with self._lock:
+            return len(self._reading_map)
+
+    @property
+    def fuzzy_target_count(self) -> int:
+        with self._lock:
+            return len(self._fuzzy_entries)
+
+    def refresh(self) -> None:
+        """Force a thread-safe check/reload of reading targets (e.g. after HA entity sync)."""
+        if not (self.available and self.enable_reading_fix):
+            return
+        with self._lock:
+            self._refresh_reading_map_locked()
 
     def _tokenize_locked(self, text: str):
         assert self._tokenizer is not None
@@ -605,6 +1023,19 @@ class SudachiPostProcessor:
         if not reading or reading == "*":
             reading = _hiragana_to_katakana(m.surface())
         return reading
+
+    def phrase_to_reading(self, phrase: str) -> str:
+        """Return pure Katakana reading for a phrase (preserving ー), or '' if unavailable."""
+        if not phrase:
+            return ""
+        if not self.available:
+            kata = _hiragana_to_katakana(unicodedata.normalize("NFKC", phrase)).strip()
+            return kata if _RE_PURE_KATAKANA.match(kata) else ""
+        with self._lock:
+            morphemes = self._tokenize_locked(phrase)
+            raw = "".join(self._morpheme_reading(m) for m in morphemes)
+        kata = _hiragana_to_katakana(unicodedata.normalize("NFKC", raw)).replace(" ", "").replace("\u3000", "")
+        return kata if _RE_PURE_KATAKANA.match(kata) else ""
 
     def _register_phrase_locked(self, new_map: dict[str, str], phrase: str) -> None:
         morphemes = self._tokenize_locked(phrase)
@@ -631,7 +1062,8 @@ class SudachiPostProcessor:
 
         hw_path, hw_sig = _file_sig(self.hotwords_candidates)
         kw_path, kw_sig = _file_sig(self.keywords_candidates)
-        combined_sig = (hw_sig, kw_sig, self.extra_keywords)
+        ha_ver = self.ha_sync.version if self.ha_sync is not None else -1
+        combined_sig = (hw_sig, kw_sig, self.extra_keywords, ha_ver)
 
         if combined_sig == self._sources_sig:
             return
@@ -644,6 +1076,7 @@ class SudachiPostProcessor:
             except OSError as err:
                 _LOGGER.warning("Failed to read keywords from %s: %s", kw_path, err)
         kw_entries = _parse_keyword_entries(list(self.extra_keywords) + kw_file_lines)
+        ha_terms = self.ha_sync.get_terms() if self.ha_sync is not None else ()
 
         new_map: dict[str, str] = {}
         if self.prefer_keywords:
@@ -655,13 +1088,25 @@ class SudachiPostProcessor:
                 self._register_phrase_locked(new_map, phrase)
             self._register_keyword_entries_locked(new_map, kw_entries)
 
+        for phrase in ha_terms:
+            self._register_phrase_locked(new_map, phrase)
+
+        fuzzy_entries = tuple(
+            (key, canonical)
+            for key, canonical in new_map.items()
+            if _count_morae(key) >= _FUZZY_MIN_MORAE
+        )
+
         self._sources_sig = combined_sig
         self._reading_map = new_map
+        self._fuzzy_entries = fuzzy_entries
         _LOGGER.debug(
-            "Sudachi reading-fix table loaded (%d entries; keywords=%s, hotwords=%s)",
+            "Sudachi reading-fix table loaded (%d exact, %d fuzzy; hotwords=%s, keywords=%s, ha_terms=%d)",
             len(self._reading_map),
-            kw_path,
+            len(self._fuzzy_entries),
             hw_path,
+            kw_path,
+            len(ha_terms),
         )
 
     @staticmethod
@@ -684,6 +1129,26 @@ class SudachiPostProcessor:
             return True
 
         return False
+
+    def _fuzzy_lookup_locked(self, key: str) -> str | None:
+        """Guarded 1-mora Levenshtein lookup (>= 5 morae, unique match only)."""
+        if not self.enable_fuzzy_fix or not self._fuzzy_entries:
+            return None
+        if key in self._reading_map or not _RE_PURE_KATAKANA.match(key):
+            return None
+        if _count_morae(key) < _FUZZY_MIN_MORAE:
+            return None
+
+        klen = len(key)
+        matched_canonical: str | None = None
+        for target_key, canonical in self._fuzzy_entries:
+            if abs(len(target_key) - klen) > 1:
+                continue
+            if _is_edit_distance_1(key, target_key):
+                if matched_canonical is not None and matched_canonical != canonical:
+                    return None
+                matched_canonical = canonical
+        return matched_canonical
 
     def process(self, text: str) -> str:
         if not text or not self.available:
@@ -720,6 +1185,7 @@ class SudachiPostProcessor:
                     kept.append((m.surface(), self._morpheme_reading(m), tuple(m.part_of_speech())))
 
             reading_fixes: list[str] = []
+            fuzzy_fixes: list[str] = []
             if self.enable_reading_fix and self._reading_map and kept:
                 out_surfaces: list[str] = []
                 n = len(kept)
@@ -730,8 +1196,11 @@ class SudachiPostProcessor:
                     matched_span = 0
                     replacement_word = ""
 
-                    if pos0 not in ("助詞", "助動詞", "補助記号", "記号", "空白"):
-                        max_span = min(3, n - i)
+                    if pos0 not in _FUZZY_SKIP_EDGE_POS:
+                        max_span = min(4, n - i)
+                        exact_found = False
+
+                        # Pass 1: Exact Katakana reading match (all spans before any fuzzy attempt)
                         for span in range(max_span, 0, -1):
                             last_pos0 = kept[i + span - 1][2][0] if kept[i + span - 1][2] else ""
                             if span > 1 and last_pos0 in ("補助記号", "記号", "空白"):
@@ -740,12 +1209,31 @@ class SudachiPostProcessor:
                             span_read = "".join(kept[k][1] for k in range(i, i + span))
                             key = _normalize_reading_key(span_read)
                             if len(key) >= 3 and key in self._reading_map:
+                                exact_found = True
                                 canonical = self._reading_map[key]
+                                matched_span = span
                                 if span_surf != canonical:
-                                    matched_span = span
                                     replacement_word = canonical
                                     reading_fixes.append(f"{span_surf}->{canonical}")
+                                else:
+                                    replacement_word = span_surf
                                 break
+
+                        # Pass 2: Guarded 1-mora fuzzy match (>= 5 morae, unique hit, no edge particles)
+                        if not exact_found and self.enable_fuzzy_fix and self._fuzzy_entries:
+                            for span in range(max_span, 0, -1):
+                                last_pos0 = kept[i + span - 1][2][0] if kept[i + span - 1][2] else ""
+                                if last_pos0 in _FUZZY_SKIP_EDGE_POS:
+                                    continue
+                                span_surf = "".join(kept[k][0] for k in range(i, i + span))
+                                span_read = "".join(kept[k][1] for k in range(i, i + span))
+                                key = _normalize_reading_key(span_read)
+                                canonical = self._fuzzy_lookup_locked(key)
+                                if canonical is not None and span_surf != canonical:
+                                    matched_span = span
+                                    replacement_word = canonical
+                                    fuzzy_fixes.append(f"{span_surf}~>{canonical}")
+                                    break
 
                     if matched_span > 0:
                         out_surfaces.append(replacement_word)
@@ -758,12 +1246,13 @@ class SudachiPostProcessor:
                 result = "".join(item[0] for item in kept)
 
         elapsed_ms = (time.monotonic() - t0) * 1000.0
-        if dropped_fillers or reading_fixes:
+        if dropped_fillers or reading_fixes or fuzzy_fixes:
             _LOGGER.debug(
-                "Sudachi post-process in %.2fms: dropped_fillers=%s, reading_fixes=%s",
+                "Sudachi post-process in %.2fms: dropped_fillers=%s, reading_fixes=%s, fuzzy_fixes=%s",
                 elapsed_ms,
                 dropped_fillers,
                 reading_fixes,
+                fuzzy_fixes,
             )
         return result
 
@@ -773,6 +1262,7 @@ def build_text_cleaner_config(opts: dict[str, Any]) -> TextCleanerConfig:
     normalize_text = bool(opts.get("normalize_text", True))
     sudachi_filler = bool(opts.get("sudachi_filler", True))
     sudachi_reading_fix = bool(opts.get("sudachi_reading_fix", True))
+    sudachi_fuzzy_fix = bool(opts.get("sudachi_fuzzy_fix", True))
     strip_leading_fillers = bool(opts.get("strip_leading_fillers", False))
 
     raw_fillers = opts.get("leading_fillers", DEFAULT_LEADING_FILLERS)
@@ -817,6 +1307,7 @@ def build_text_cleaner_config(opts: dict[str, Any]) -> TextCleanerConfig:
         normalize_text=normalize_text,
         sudachi_filler=sudachi_filler,
         sudachi_reading_fix=sudachi_reading_fix,
+        sudachi_fuzzy_fix=sudachi_fuzzy_fix,
         strip_leading_fillers=strip_leading_fillers,
         unconditional_fillers=tuple(unconditional),
         pause_fillers=tuple(pause_required),
@@ -827,18 +1318,37 @@ def build_text_cleaner_config(opts: dict[str, Any]) -> TextCleanerConfig:
 def load_active_keywords(
     base_keywords: list[str],
     keywords_watcher: HotReloadFileList,
+    ha_sync: HaEntitySyncManager | None = None,
+    sudachi: SudachiPostProcessor | None = None,
 ) -> list[str]:
     merged: list[str] = []
-    seen: set[str] = set()
+    seen_lines: set[str] = set()
+    seen_written: set[str] = set()
+
     for raw in list(base_keywords) + keywords_watcher.get_lines():
         if not isinstance(raw, str):
             continue
         item = raw.strip()
         if not item or item.startswith("#") or "\n" in item or "\r" in item:
             continue
-        if item not in seen:
-            seen.add(item)
+        written = item.split("=", 1)[0].strip()
+        if item not in seen_lines:
+            seen_lines.add(item)
+            if written:
+                seen_written.add(written)
             merged.append(item)
+
+    if ha_sync is not None and ha_sync.enabled:
+        for term in ha_sync.get_terms():
+            if term in seen_written:
+                continue
+            reading = sudachi.phrase_to_reading(term) if sudachi is not None else ""
+            entry = f"{term}={reading}" if (reading and reading != term) else term
+            if entry not in seen_lines:
+                seen_lines.add(entry)
+                seen_written.add(term)
+                merged.append(entry)
+
     return merged
 
 
@@ -1371,6 +1881,7 @@ class HaasSttEventHandler(AsyncEventHandler):
         replace_watcher: HotReloadReplaceRules,
         trim_silence: bool,
         transcript_logger: TranscriptJsonlLogger | None,
+        ha_sync: HaEntitySyncManager | None = None,
         *args: Any,
         **kwargs: Any,
     ) -> None:
@@ -1385,6 +1896,7 @@ class HaasSttEventHandler(AsyncEventHandler):
         self.replace_watcher = replace_watcher
         self.trim_silence = trim_silence
         self.transcript_logger = transcript_logger
+        self.ha_sync = ha_sync
 
         self._audio_buf = bytearray()
         self._audio_rate = SAMPLE_RATE
@@ -1477,7 +1989,12 @@ class HaasSttEventHandler(AsyncEventHandler):
 
         proc_sec = audio.size / float(SAMPLE_RATE)
         wav_bytes = float32_to_wav_bytes(audio, SAMPLE_RATE)
-        keywords = load_active_keywords(self.base_keywords, self.keywords_watcher)
+        keywords = load_active_keywords(
+            self.base_keywords,
+            self.keywords_watcher,
+            ha_sync=self.ha_sync,
+            sudachi=self.sudachi,
+        )
 
         t_infer = time.monotonic()
         try:
@@ -1551,6 +2068,9 @@ async def main() -> None:
     threads = max(1, min(16, int(opts.get("threads", 2))))
     trim_silence = bool(opts.get("trim_silence", True))
     focus_mode = bool(opts.get("focus_mode", False))
+    sync_ha_entities = bool(opts.get("sync_ha_entities", True))
+    ha_sync_interval_min = max(5, int(opts.get("ha_sync_interval_min", 30)))
+    ha_sync_max_terms = max(10, int(opts.get("ha_sync_max_terms", 60)))
     log_transcripts = bool(opts.get("log_transcripts", False))
     log_transcripts_max_kb = max(64, int(opts.get("log_transcripts_max_kb", 1024)))
 
@@ -1568,13 +2088,21 @@ async def main() -> None:
         max_kb=log_transcripts_max_kb,
     )
 
+    ha_sync = HaEntitySyncManager(
+        enabled=sync_ha_entities,
+        max_terms=ha_sync_max_terms,
+        interval_min=ha_sync_interval_min,
+    )
+
     sudachi = SudachiPostProcessor(
         enable_filler=cleaner_cfg.sudachi_filler,
         enable_reading_fix=cleaner_cfg.sudachi_reading_fix,
+        enable_fuzzy_fix=cleaner_cfg.sudachi_fuzzy_fix,
         hotwords_candidates=HOTWORDS_CANDIDATES,
         keywords_candidates=KEYWORDS_CANDIDATES,
         extra_keywords=tuple(base_keywords),
         prefer_keywords=True,
+        ha_sync=ha_sync,
     )
 
     model_path = await asyncio.to_thread(ensure_model, DATA_DIR, quant)
@@ -1624,7 +2152,8 @@ async def main() -> None:
     server = AsyncServer.from_uri(uri)
     _LOGGER.info(
         "Ready on %s (quant=%s, mode=%s, threads=%d, trim_silence=%s, focus=%s, "
-        "keywords=%d+%d[%s], normalize=%s, sudachi=%s[filler=%s,reading_fix=%s,targets=%d], "
+        "keywords=%d+%d[%s], ha_sync=%s[cached=%d], normalize=%s, "
+        "sudachi=%s[filler=%s,reading_fix=%s,fuzzy=%s,targets=%d/%d], "
         "fillers=%d+%d, replacements=%d+%d[%s], log_transcripts=%s[%dKB])",
         uri,
         quant,
@@ -1635,11 +2164,15 @@ async def main() -> None:
         len(base_keywords),
         len(initial_kw_lines),
         keywords_watcher.active_path or "none",
+        sync_ha_entities,
+        len(ha_sync.get_terms()),
         cleaner_cfg.normalize_text,
         sudachi.available,
         cleaner_cfg.sudachi_filler,
         cleaner_cfg.sudachi_reading_fix,
+        cleaner_cfg.sudachi_fuzzy_fix,
         sudachi.reading_target_count,
+        sudachi.fuzzy_target_count,
         len(cleaner_cfg.unconditional_fillers) if cleaner_cfg.strip_leading_fillers else 0,
         len(cleaner_cfg.pause_fillers) if cleaner_cfg.strip_leading_fillers else 0,
         len(cleaner_cfg.base_replacements),
@@ -1650,6 +2183,9 @@ async def main() -> None:
     )
 
     discovery_task = asyncio.create_task(register_supervisor_discovery(WYOMING_PORT))
+    ha_sync_task = asyncio.create_task(
+        ha_sync.run_loop(on_change=lambda _terms: sudachi.refresh())
+    )
     run_task = asyncio.create_task(
         server.run(
             partial(
@@ -1664,6 +2200,7 @@ async def main() -> None:
                 replace_watcher,
                 trim_silence,
                 transcript_logger,
+                ha_sync,
             )
         )
     )
@@ -1686,8 +2223,11 @@ async def main() -> None:
         pass
     finally:
         discovery_task.cancel()
+        ha_sync_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await discovery_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await ha_sync_task
         if hasattr(server, "stop"):
             with contextlib.suppress(Exception):
                 await server.stop()

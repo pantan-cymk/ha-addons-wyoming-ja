@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Home Assistant Supervisor WebSocket API（`homeassistant_api: true`）経由で **Assist 公開（Expose）エンティティ名・エイリアス・エリア名** を自動同期する `HaEntitySyncManager` を追加（`sync_ha_entities` / `ha_sync_interval_min` / `ha_sync_max_terms`）。Sudachi でカタカナ読みを自動生成し、再起動なしで `speech.cpp` の `keywords[]` および読み補正へ動的反映（手動辞書優先・キャッシュ・Fail-open 対応）
+- `SudachiPostProcessor` に `rapidfuzz` による **5 モーラ以上・編集距離 1・一意一致・助詞境界ガード付き音韻ファジー補正**（`sudachi_fuzzy_fix`）を追加し、完全一致の探索幅も最大 4 形態素へ拡大
+- `Dockerfile` の `speech.cpp` ビルドに `-DGGML_NATIVE=ON` を追加し、Raspberry Pi 4（ARMv8.0）での安全ビルドを維持しつつ Raspberry Pi 5 / Home Assistant Green（`asimddp` / `fp16`）や x86_64（AVX2）のネイティブ命令セットを自動活用
+
 ## 0.2.0
 
 - `Wyoming Kanaria STT`（v0.5.0）と日本語クレンジングパイプラインを完全同期：`SudachiPy`（`0.7.0`）+ `sudachidict-small`（`20261015`）を導入し、`sudachi_filler`（品詞ベース・フィラー除去）および `sudachi_reading_fix`（読みベース自動補正）を追加

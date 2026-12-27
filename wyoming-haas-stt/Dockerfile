@@ -23,7 +23,8 @@ RUN git clone --depth 1 --recurse-submodules https://github.com/nyosegawa/speech
          && git checkout FETCH_HEAD \
          && git submodule update --init --recursive; \
        fi \
-    && cmake -S /src/speech.cpp -B /src/build -DCMAKE_BUILD_TYPE=Release \
+    && echo "Building speech.cpp on $(uname -m) with GGML_NATIVE=ON" \
+    && cmake -S /src/speech.cpp -B /src/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
     && cmake --build /src/build --config Release -j "$(nproc)" \
     && mkdir -p /opt/speech/bin /opt/speech/lib \
     && SPEECH_BIN="$(find /src/build -maxdepth 4 -type f -name speech -perm -111 | head -n 1)" \
@@ -60,6 +61,8 @@ RUN pip install \
       "numpy>=1.26.0,<3" \
       "sudachipy==0.7.0" \
       "sudachidict-small==20261015" \
+      "rapidfuzz>=3.9.0,<5" \
+      "websockets>=12.0,<16" \
     && python -c "from sudachipy import Dictionary; tok = Dictionary(dict='small').tokenizer(); assert len(tok.tokenize('えーと、明日の天気は？')) > 0"
 
 COPY server.py /app/server.py

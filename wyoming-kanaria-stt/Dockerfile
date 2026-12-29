@@ -29,6 +29,7 @@ RUN pip install \
     && pip install -r /app/kanaria/examples/v1_0/python/requirements.txt \
     && pip install --upgrade "onnxruntime>=1.23.0,<1.25"
 
+COPY wyoming_ja_common /app/wyoming_ja_common
 COPY server.py /app/server.py
 
 EXPOSE 10300

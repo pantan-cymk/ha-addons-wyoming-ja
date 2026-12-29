@@ -2,6 +2,7 @@
 FROM python:3.12-slim AS builder
 
 ARG SPEECH_CPP_REF=main
+ARG GGML_NATIVE=ON
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
@@ -23,8 +24,8 @@ RUN git clone --depth 1 --recurse-submodules https://github.com/nyosegawa/speech
          && git checkout FETCH_HEAD \
          && git submodule update --init --recursive; \
        fi \
-    && echo "Building speech.cpp on $(uname -m) with GGML_NATIVE=ON" \
-    && cmake -S /src/speech.cpp -B /src/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+    && echo "Building speech.cpp on $(uname -m) with GGML_NATIVE=${GGML_NATIVE}" \
+    && cmake -S /src/speech.cpp -B /src/build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=${GGML_NATIVE} \
     && cmake --build /src/build --config Release -j "$(nproc)" \
     && mkdir -p /opt/speech/bin /opt/speech/lib \
     && SPEECH_BIN="$(find /src/build -maxdepth 4 -type f -name speech -perm -111 | head -n 1)" \
@@ -65,6 +66,7 @@ RUN pip install \
       "websockets>=12.0,<16" \
     && python -c "from sudachipy import Dictionary; tok = Dictionary(dict='small').tokenizer(); assert len(tok.tokenize('えーと、明日の天気は？')) > 0"
 
+COPY wyoming_ja_common /app/wyoming_ja_common
 COPY server.py /app/server.py
 
 EXPOSE 10300

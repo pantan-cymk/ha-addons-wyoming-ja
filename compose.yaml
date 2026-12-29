@@ -1,0 +1,111 @@
+services:
+  kanaria-stt:
+    build:
+      context: ./wyoming-kanaria-stt
+    container_name: wyoming-kanaria-stt
+    restart: unless-stopped
+    profiles: ["kanaria", "default", "all"]
+    ports:
+      - "${KANARIA_HOST_PORT:-10300}:10300"
+    environment:
+      APP_MODE: docker
+      HOST: 0.0.0.0
+      PORT: "10300"
+      DATA_DIR: /data
+      DIC_DIR: /dic
+      LOG_DIR: /logs
+      TRANSCRIPTS_LOG_FILE: /logs/kanaria-transcripts.jsonl
+      BACKEND: ${KANARIA_BACKEND:-sherpa}
+      ENCODER: ${KANARIA_ENCODER:-q8}
+      SEARCH: ${KANARIA_SEARCH:-beam}
+      THREADS: ${KANARIA_THREADS:-2}
+      TRIM_SILENCE: ${KANARIA_TRIM_SILENCE:-true}
+      HOTWORDS_SCORE: ${KANARIA_HOTWORDS_SCORE:-2.0}
+      NORMALIZE_TEXT: ${NORMALIZE_TEXT:-true}
+      SUDACHI_FILLER: ${SUDACHI_FILLER:-true}
+      SUDACHI_READING_FIX: ${SUDACHI_READING_FIX:-true}
+      SUDACHI_FUZZY_FIX: ${SUDACHI_FUZZY_FIX:-true}
+      STRIP_LEADING_FILLERS: ${STRIP_LEADING_FILLERS:-false}
+      SYNC_HA_ENTITIES: ${SYNC_HA_ENTITIES:-true}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      HA_WS_URL: ${HA_WS_URL:-}
+      HA_SYNC_INTERVAL_MIN: ${HA_SYNC_INTERVAL_MIN:-30}
+      HA_SYNC_MAX_TERMS: ${KANARIA_HA_SYNC_MAX_TERMS:-80}
+      HA_SYNC_HOTWORDS_SCORE: ${KANARIA_HA_SYNC_HOTWORDS_SCORE:-1.5}
+      LOG_TRANSCRIPTS: ${LOG_TRANSCRIPTS:-false}
+      LOG_TRANSCRIPTS_MAX_KB: ${LOG_TRANSCRIPTS_MAX_KB:-1024}
+      DEBUG: ${DEBUG:-false}
+    volumes:
+      - kanaria_data:/data
+      - ${DIC_HOST_DIR:-./dic}:/dic:ro
+      - ${LOGS_HOST_DIR:-./logs}:/logs
+
+  haas-stt:
+    build:
+      context: ./wyoming-haas-stt
+      args:
+        GGML_NATIVE: ${HAAS_GGML_NATIVE:-ON}
+    container_name: wyoming-haas-stt
+    restart: unless-stopped
+    profiles: ["haas", "all"]
+    ports:
+      - "${HAAS_HOST_PORT:-10301}:10300"
+    environment:
+      APP_MODE: docker
+      HOST: 0.0.0.0
+      PORT: "10300"
+      DATA_DIR: /data
+      DIC_DIR: /dic
+      LOG_DIR: /logs
+      TRANSCRIPTS_LOG_FILE: /logs/haas-transcripts.jsonl
+      QUANTIZATION: ${HAAS_QUANTIZATION:-q4_k}
+      TRANSCRIPT_MODE: ${HAAS_TRANSCRIPT_MODE:-intended}
+      THREADS: ${HAAS_THREADS:-2}
+      TRIM_SILENCE: ${HAAS_TRIM_SILENCE:-true}
+      FOCUS_MODE: ${HAAS_FOCUS_MODE:-false}
+      NORMALIZE_TEXT: ${NORMALIZE_TEXT:-true}
+      SUDACHI_FILLER: ${SUDACHI_FILLER:-true}
+      SUDACHI_READING_FIX: ${SUDACHI_READING_FIX:-true}
+      SUDACHI_FUZZY_FIX: ${SUDACHI_FUZZY_FIX:-true}
+      STRIP_LEADING_FILLERS: ${STRIP_LEADING_FILLERS:-false}
+      SYNC_HA_ENTITIES: ${SYNC_HA_ENTITIES:-true}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      HA_WS_URL: ${HA_WS_URL:-}
+      HA_SYNC_INTERVAL_MIN: ${HA_SYNC_INTERVAL_MIN:-30}
+      HA_SYNC_MAX_TERMS: ${HAAS_HA_SYNC_MAX_TERMS:-60}
+      LOG_TRANSCRIPTS: ${LOG_TRANSCRIPTS:-false}
+      LOG_TRANSCRIPTS_MAX_KB: ${LOG_TRANSCRIPTS_MAX_KB:-1024}
+      DEBUG: ${DEBUG:-false}
+    volumes:
+      - haas_data:/data
+      - ${DIC_HOST_DIR:-./dic}:/dic:ro
+      - ${LOGS_HOST_DIR:-./logs}:/logs
+
+  chibi-tts:
+    build:
+      context: ./wyoming-chibi-tts
+    container_name: wyoming-chibi-tts
+    restart: unless-stopped
+    profiles: ["chibi", "default", "all"]
+    ports:
+      - "${CHIBI_HOST_PORT:-10200}:10200"
+    environment:
+      APP_MODE: docker
+      HOST: 0.0.0.0
+      PORT: "10200"
+      DATA_DIR: /data
+      DIC_DIR: /dic
+      DEFAULT_VOICE: ${CHIBI_DEFAULT_VOICE:-mio}
+      SPEED: ${CHIBI_SPEED:-1.0}
+      THREADS: ${CHIBI_THREADS:-2}
+      DEBUG: ${DEBUG:-false}
+    volumes:
+      - chibi_data:/data
+      - ${DIC_HOST_DIR:-./dic}:/dic:ro
+
+volumes:
+  kanaria_data:
+  haas_data:
+  chibi_data:

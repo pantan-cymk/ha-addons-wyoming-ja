@@ -65,6 +65,12 @@ Raspberry Pi 4（8GB）などの省電力 ARM ボードでも、STT＋TTS 合計
 - `wyoming-kanaria-stt` / `wyoming-haas-stt` はコンテナ内 `10300/tcp`、`wyoming-chibi-tts` はコンテナ内 `10200/tcp` を使用しますが、ホスト側ポートは初期状態で未割り当て（`null`）のため、公式の Whisper / Piper アドオンや Kanaria・Haas 同士を同時に起動して比較運用できます。
 - Home Assistant の Supervisor Discovery により自動で検出されます。
 
+## 独立 Docker コンテナでの利用（Orange Pi 5 Plus / Proxmox 等）
+
+HAOS アドオン互換を維持したまま、環境変数＋`docker compose` で独立した Linux ホスト（Orange Pi 5 Plus / Proxmox 9 等）へ展開できるデュアルモードにも対応しています。
+
+- 手順・環境変数・`HA_URL` / `HA_TOKEN`（長期アクセストークン）設定・ポート分離（`10300` / `10301` / `10200`）・共通モジュール同期ルールは **[DOCKER.md](./DOCKER.md)** を参照してください。
+
 ## 日本語 Assist の設定例（おまけ）
 
 非 LLM（ルールベース）でタイマー・買い物リスト・アラームなどを日本語で操作するための汎用サンプルと STT 辞書テンプレートを [`examples/`](./examples/) にまとめています。

@@ -1,50 +1,32 @@
-"""Home Assistant local add-on: Wyoming Protocol TTS server for chibi-tts.
+"""Wyoming Protocol TTS server for chibi-tts (HA add-on & standalone Docker dual-mode).
 
-v0.2.0:
-- Added `speed` option (0.5 - 2.0, default 1.0). Uses chibi-tts native speed/length_scale
-  parameter if supported, otherwise applies pitch-preserving WSOLA time-stretching in NumPy.
-- Logs synthesis timing and suppresses verbose third-party HTTP logs.
+v0.2.1:
+- Dual-mode support: auto-detects HA add-on (/data/options.json or SUPERVISOR_TOKEN)
+  vs standalone Docker (environment variables, /dic/custom_words.tsv, no Supervisor discovery).
+- Supports `speed` option / env (0.5 - 2.0, default 1.0) using native speed parameter if
+  supported or pitch-preserving WSOLA time-stretching in NumPy.
 """
 
 from __future__ import annotations
 
-def _run_healthcheck(port: int = 10200, expected: bytes = b"chibi-tts") -> int:
-    """Lightweight Wyoming Describe healthcheck executed before heavy imports."""
-    import socket as _socket
+import sys
 
-    try:
-        with _socket.create_connection(("127.0.0.1", port), timeout=2.0) as sock:
-            sock.settimeout(2.0)
-            sock.sendall(b'{"type":"describe"}\n')
-            buf = bytearray()
-            while len(buf) < 8192:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                buf.extend(chunk)
-                if expected in buf:
-                    return 0
-    except OSError:
-        return 1
-    return 0 if expected in buf else 1
+from wyoming_ja_common.healthcheck import resolve_healthcheck_port, run_healthcheck
 
-
-if "--healthcheck" in __import__("sys").argv[1:]:
-    raise SystemExit(_run_healthcheck())
+if "--healthcheck" in sys.argv[1:]:
+    raise SystemExit(run_healthcheck(resolve_healthcheck_port(10200), b"chibi-tts"))
 
 
 import asyncio
 import contextlib
-import signal
 import inspect
-import json
 import logging
 import os
-import socket
+import signal
 import time
-import urllib.request
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -61,13 +43,19 @@ from chibi_tts.infer import load as load_tts_model
 from chibi_tts.infer import speak as speak_tts
 from chibi_tts.text import reader as load_yomi_reader
 
+from wyoming_ja_common.discovery import register_supervisor_discovery
+from wyoming_ja_common.runtime import (
+    load_config,
+    resolve_bind_host_port,
+    resolve_data_dir,
+    resolve_options_path,
+    resolve_tts_custom_words_path,
+)
+
 _LOGGER = logging.getLogger("wyoming_chibi_tts")
 
-DATA_DIR = Path("/data")
-OPTIONS_PATH = DATA_DIR / "options.json"
-CUSTOM_WORDS_PATH = Path("/share/chibi-tts/custom_words.tsv")
-
-PORT = 10200
+SERVICE_VERSION = "0.2.1"
+DEFAULT_PORT = 10200
 VOICES = ["mio", "yamato"]
 SAMPLE_RATE = 24000
 SAMPLE_WIDTH = 2  # 16-bit signed PCM
@@ -76,27 +64,23 @@ CHUNK_BYTES = 4096  # 2048 samples per chunk
 
 _NOTHING_TO_READ = getattr(chibi_yomi, "NothingToRead", ())
 
+DEFAULT_OPTIONS: dict[str, Any] = {
+    "default_voice": "mio",
+    "speed": 1.0,
+    "threads": 2,
+    "debug": False,
+}
 
-def load_options() -> dict:
-    """Read Home Assistant add-on options from /data/options.json."""
-    defaults = {
-        "default_voice": "mio",
-        "speed": 1.0,
-        "threads": 2,
-        "debug": False,
-    }
-    if OPTIONS_PATH.exists():
-        try:
-            loaded = json.loads(OPTIONS_PATH.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                defaults.update(loaded)
-        except Exception as err:
-            _LOGGER.warning("Failed to read %s, using defaults: %s", OPTIONS_PATH, err)
-    return defaults
+ENV_SPECS: dict[str, tuple[str, str]] = {
+    "default_voice": ("DEFAULT_VOICE", "str_strip"),
+    "speed": ("SPEED", "float"),
+    "threads": ("THREADS", "int"),
+    "debug": ("DEBUG", "bool"),
+}
 
 
-def ensure_models(data_dir: Path) -> tuple[Path, Path, Path]:
-    """Download chibi-tts and chibi-yomi checkpoints into /data if missing."""
+def ensure_models(data_dir: Path, custom_words_path: Path) -> tuple[Path, Path, Path]:
+    """Download chibi-tts and chibi-yomi checkpoints into data_dir if missing."""
     tts_dir = data_dir / "chibi-tts"
     yomi_dir = data_dir / "chibi-yomi"
     tts_dir.mkdir(parents=True, exist_ok=True)
@@ -121,12 +105,12 @@ def ensure_models(data_dir: Path) -> tuple[Path, Path, Path]:
             )
 
     base_words = yomi_dir / "words.tsv"
-    if CUSTOM_WORDS_PATH.exists():
+    if custom_words_path.exists():
         merged_words = yomi_dir / "words_merged.tsv"
         base_text = base_words.read_text(encoding="utf-8").rstrip("\n")
         custom_lines = [
             line
-            for line in CUSTOM_WORDS_PATH.read_text(encoding="utf-8").splitlines()
+            for line in custom_words_path.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
         if custom_lines:
@@ -137,7 +121,7 @@ def ensure_models(data_dir: Path) -> tuple[Path, Path, Path]:
             _LOGGER.info(
                 "Loaded %d custom dictionary entries from %s",
                 len(custom_lines),
-                CUSTOM_WORDS_PATH,
+                custom_words_path,
             )
             return tts_dir, yomi_dir, merged_words
 
@@ -287,47 +271,6 @@ def synthesize_pcm(
     return pcm.tobytes(), elapsed_ms
 
 
-async def register_supervisor_discovery(port: int) -> None:
-    """Announce this Wyoming service to Home Assistant Supervisor."""
-    token = os.environ.get("SUPERVISOR_TOKEN")
-    if not token:
-        _LOGGER.debug("SUPERVISOR_TOKEN not set; skipping Supervisor discovery")
-        return
-
-    await asyncio.sleep(1.0)
-    hostname = socket.gethostname()
-    uri = f"tcp://{hostname}:{port}"
-    payload = json.dumps(
-        {
-            "service": "wyoming",
-            "config": {"uri": uri},
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "http://supervisor/discovery",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-
-    def _post() -> None:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            resp.read()
-
-    try:
-        await asyncio.to_thread(_post)
-        _LOGGER.info("Registered Wyoming service with Supervisor (%s)", uri)
-    except Exception as err:
-        _LOGGER.warning(
-            "Supervisor discovery failed (%s). You can still add %s manually in Wyoming Protocol.",
-            err,
-            uri,
-        )
-
-
 class ChibiTtsEventHandler(AsyncEventHandler):
     """Handle Wyoming events for chibi-tts."""
 
@@ -422,11 +365,20 @@ class ChibiTtsEventHandler(AsyncEventHandler):
 
 
 async def main() -> None:
-    opts = load_options()
+    data_dir = resolve_data_dir()
+    options_path = resolve_options_path(data_dir)
+    opts, mode = load_config(
+        DEFAULT_OPTIONS,
+        env_specs=ENV_SPECS,
+        options_path=options_path,
+        logger=_LOGGER,
+    )
+    host, port = resolve_bind_host_port(DEFAULT_PORT)
+    custom_words_path = resolve_tts_custom_words_path(mode)
+
     debug = bool(opts.get("debug", False))
-    threads = max(1, int(opts.get("threads", 2)))
-    speed = float(opts.get("speed", 1.0))
-    speed = max(0.5, min(2.0, speed))
+    threads = max(1, min(16, int(opts.get("threads", 2))))
+    speed = max(0.5, min(2.0, float(opts.get("speed", 1.0))))
     default_voice = str(opts.get("default_voice", "mio")).strip()
     if default_voice not in VOICES:
         default_voice = VOICES[0]
@@ -444,7 +396,7 @@ async def main() -> None:
 
     torch.set_num_threads(threads)
 
-    tts_dir, yomi_dir, words_path = ensure_models(DATA_DIR)
+    tts_dir, yomi_dir, words_path = ensure_models(data_dir, custom_words_path)
     _LOGGER.info("Loading chibi-tts (%s) and chibi-yomi (%s) ...", tts_dir, yomi_dir)
     model = load_tts_model(str(tts_dir))
     yomi = load_yomi_reader(str(yomi_dir), str(words_path))
@@ -483,14 +435,14 @@ async def main() -> None:
                 description="Small Japanese TTS (chibi-tts + chibi-yomi, 24 kHz)",
                 attribution=attribution,
                 installed=True,
-                version="0.2.0",
+                version=SERVICE_VERSION,
                 voices=[
                     TtsVoice(
                         name=v,
                         description=f"chibi-tts ({v})",
                         attribution=attribution,
                         installed=True,
-                        version="0.2.0",
+                        version=SERVICE_VERSION,
                         languages=["ja", "ja_JP"],
                     )
                     for v in VOICES
@@ -499,14 +451,20 @@ async def main() -> None:
         ]
     )
 
-    uri = f"tcp://0.0.0.0:{PORT}"
+    uri = f"tcp://{host}:{port}"
     synth_lock = asyncio.Lock()
     server = AsyncServer.from_uri(uri)
-    discovery_task = asyncio.create_task(register_supervisor_discovery(PORT))
+    discovery_task = asyncio.create_task(
+        register_supervisor_discovery(port, mode=mode, logger=_LOGGER)
+    )
 
     _LOGGER.info(
-        "Ready on %s (voices=%s, default=%s, speed=%.2f [%s], threads=%d)",
+        "Ready on %s (mode=%s, data_dir=%s, custom_words=%s, voices=%s, default=%s, "
+        "speed=%.2f [%s], threads=%d)",
         uri,
+        mode,
+        data_dir,
+        custom_words_path,
         VOICES,
         default_voice,
         speed,

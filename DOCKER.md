@@ -1,0 +1,100 @@
+# 独立 Docker コンテナでの利用ガイド
+
+本リポジトリは Home Assistant OS（HAOS）アドオン互換を完全に維持したまま、**Orange Pi 5 Plus（RK3588）や Proxmox 9 上の Linux 環境**などで独立した Docker コンテナ（`docker compose`）として稼働させるデュアルモードに対応しています。
+
+## HA アドオンモードとの自動判別
+
+各サービスの `server.py` は起動時に実行モードを自動判定します。
+
+| モード | 判定条件 | 設定ソース | 辞書 / ログ / 話者パス | HA エンティティ同期 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`ha_addon`** | `APP_MODE=ha_addon`、または `/data/options.json` 存在 / `SUPERVISOR_TOKEN` 設定 | `/data/options.json`（明示 ENV があれば上書き） | `/share/stt-dic/*`（旧パスフォールバック含む）、`/share/chibi-tts/custom_words.tsv` | `ws://supervisor/core/websocket`（`SUPERVISOR_TOKEN`） |
+| **`docker`** | 上記以外（`compose.yaml` では `APP_MODE=docker` を明示） | 環境変数のみ | `/dic`（`:ro`）、`/logs` | `ws(s)://<host>/api/websocket`（`HA_URL`＋`HA_TOKEN`） |
+
+`docker` モードでは Supervisor discovery（`http://supervisor/discovery`）は実行されず、`HA_URL` / `HA_TOKEN` 未設定時は警告やクラッシュなしでオフライン（手動辞書のみ）動作します。
+
+---
+
+## クイックスタート（ローカルビルド）
+
+```bash
+# 1. 環境変数テンプレートをコピーして編集
+cp .env.example .env
+
+# 2. 共有辞書ディレクトリを準備（必要に応じてサンプルを配置）
+mkdir -p dic logs
+cp examples/stt-dic/* dic/
+
+# 3. 起動したいプロファイルを選んでビルド・起動
+#    default = kanaria-stt + chibi-tts
+#    haas    = haas-stt のみ
+#    all     = 3 サービスすべて
+docker compose --profile all up -d --build
+```
+
+### 既定のホスト公開ポート
+
+Kanaria と Haas を同時起動して比較できるよう、ホスト側ポートを分離しています（コンテナ内はいずれも `10300` / `10200`）。
+
+| サービス | ホスト既定ポート | コンテナ内ポート | 環境変数 |
+| :--- | :--- | :--- | :--- |
+| `kanaria-stt` | `10300` | `10300` | `KANARIA_HOST_PORT` |
+| `haas-stt` | `10301` | `10300` | `HAAS_HOST_PORT` |
+| `chibi-tts` | `10200` | `10200` | `CHIBI_HOST_PORT` |
+
+### Home Assistant への登録
+
+1. Home Assistant の **「設定」→「デバイスとサービス」→「統合を追加」→「Wyoming Protocol」** を開きます。
+2. Docker ホストの IP / ホスト名とポート（`10300` / `10301` / `10200`）をそれぞれ登録します。
+3. **「設定」→「音声アシスタント」** の Assist パイプラインで STT / TTS を選択します。
+
+---
+
+## 主な設定項目（Docker モード）
+
+### 1. HA エンティティ自動同期（任意）
+
+Home Assistant のプロフィール画面から **長期アクセストークン（LLAT）** を発行し、`.env` に設定します。
+
+```dotenv
+SYNC_HA_ENTITIES=true
+HA_URL=http://192.168.1.10:8123
+HA_TOKEN=eyJ...
+```
+
+- `http://` → `ws://.../api/websocket`、`https://` → `wss://.../api/websocket` へ自動変換されます。
+- WebSocket URL を直接指定したい場合は `HA_WS_URL` を設定してください。
+- 取得した語彙は各コンテナの `/data/ha_entities_cache.json` にキャッシュされます。
+
+### 2. 外部辞書・ログ・Haas Focus Mode
+
+- `./dic` は全コンテナへ読み取り専用（`/dic:ro`）でマウントされます：
+  - `hotwords.txt`（Kanaria ホットワード＋STT 共通読み補正）
+  - `keywords.txt`（Haas カスタム語彙＋STT 共通読み補正、再起動不要）
+  - `replace.tsv`（STT 共通置換辞書、再起動不要）
+  - `custom_words.tsv`（Chibi TTS カスタム読み辞書、再起動で反映）
+  - `speaker.wav` / `speaker.gguf`（Haas Focus Mode 入力。`HAAS_FOCUS_MODE=true` 時、生成キャッシュ `focus.gguf` は書込可能な `/data/voices/` に保存）
+- `./logs` には `LOG_TRANSCRIPTS=true` 時、`kanaria-transcripts.jsonl` / `haas-transcripts.jsonl` が別ファイルで書き出されます（1 世代サイズローテーション・Fail-open）。
+
+### 3. 環境別チューニング目安
+
+- **Orange Pi 5 Plus（RK3588 / aarch64）**: 高性能コアに合わせて `KANARIA_THREADS=4` / `HAAS_THREADS=4` が目安。Haas の `q4_k` / `q5_k` も実用域です。
+- **Proxmox 9（x86-64 VM / LXC）**: 割り当て vCPU に応じて `THREADS=2〜4`。
+- **`HAAS_GGML_NATIVE`**: ローカルビルド最適化を活かすため既定は `ON`。別世代 CPU のマシンへビルド済みイメージを転送する場合のみ `OFF` に切り替えてください。
+
+---
+
+## 開発時の共通モジュール管理
+
+HAOS Supervisor のローカルビルド制約（各アドオンディレクトリ外を `COPY` できない／外部シンボリックリンク不可）を守るため、共通コードは次のように運用しています。
+
+- **正本**: `shared/wyoming_ja_common/`
+- **ベンダリング先**: `wyoming-{kanaria-stt,haas-stt,chibi-tts}/wyoming_ja_common/`
+
+共通コードを編集したら、必ず同期スクリプトを実行し、テストを通してください。
+
+```bash
+python3 scripts/sync_shared.py
+python3 scripts/sync_shared.py --check
+python3 -m unittest discover -s tests -v
+```

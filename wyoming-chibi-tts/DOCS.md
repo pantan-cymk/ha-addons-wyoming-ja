@@ -34,3 +34,7 @@
 # 例:
 # HomeAssistant	ホームアシスタント
 ```
+
+## 独立 Docker コンテナで利用する場合
+
+独立した Linux ホスト（Orange Pi 5 Plus / Proxmox 等）で `docker compose` 運用する場合は、カスタム読み辞書は `/dic/custom_words.tsv`（読み取り専用マウント）に配置し、コンテナを再起動して反映します。手順や環境変数一覧は [`../DOCKER.md`](../DOCKER.md) を参照してください。

@@ -75,12 +75,12 @@ HAOS アドオン互換を維持したまま、環境変数＋`docker compose` �
 
 非 LLM（ルールベース）でタイマー・買い物リスト・アラームなどを日本語で操作するための汎用サンプルと STT 辞書テンプレートを [`examples/`](./examples/) にまとめています。
 
-- **STT 共通辞書サンプル（`/share/stt-dic/`）**：[`stt-dic/hotwords.txt`](./examples/stt-dic/hotwords.txt) / [`stt-dic/keywords.txt`](./examples/stt-dic/keywords.txt) / [`stt-dic/replace.tsv`](./examples/stt-dic/replace.tsv)
-- **買い物リスト用カスタムセンテンス**：[`custom_sentences/ja/shoppinglist.yaml`](./examples/custom_sentences/ja/shoppinglist.yaml)
-- **Voice Alarms 日本語音声操作**：[`automations/voice_alarms.yaml`](./examples/automations/voice_alarms.yaml)
-- **おやすみ時アラーム確認スクリプト**：[`scripts/sleep_alarm_prompt.yaml`](./examples/scripts/sleep_alarm_prompt.yaml)
+- **STT 共通辞書サンプル（`/share/stt-dic/`、Docker は `./dic/`）**：[`stt-dic/hotwords.txt`](./examples/stt-dic/hotwords.txt) / [`stt-dic/keywords.txt`](./examples/stt-dic/keywords.txt) / [`stt-dic/replace.tsv`](./examples/stt-dic/replace.tsv)
+- **カスタムセンテンス（`custom_sentences/ja/`・全 7 ファイル）**：タイマー、買い物リスト（[`shoppinglist.yaml`](./examples/custom_sentences/ja/shoppinglist.yaml)）、メディア操作、日付・時刻、アナウンス、キャンセル
+- **オートメーション（`automations/`・全 4 ファイル）**：Voice Alarms 操作（[`voice_alarms.yaml`](./examples/automations/voice_alarms.yaml)）、天気読み上げ、聞き取り中メディア一時停止、買い物リスト読み上げ
+- **スクリプト（`scripts/`）**：おやすみ時アラーム確認（[`sleep_alarm_prompt.yaml`](./examples/scripts/sleep_alarm_prompt.yaml)）
 
-配置先や反映手順は [`examples/README.md`](./examples/README.md) を参照してください。
+全ファイル一覧や配置先・反映手順は [`examples/README.md`](./examples/README.md) を参照してください。
 
 ## ライセンスとクレジット
 

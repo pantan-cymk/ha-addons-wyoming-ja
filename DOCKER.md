@@ -8,7 +8,7 @@
 
 | モード | 判定条件 | 設定ソース | 辞書 / ログ / 話者パス | HA エンティティ同期 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`ha_addon`** | `APP_MODE=ha_addon`、または `/data/options.json` 存在 / `SUPERVISOR_TOKEN` 設定 | `/data/options.json`（明示 ENV があれば上書き） | `/share/stt-dic/*`（旧パスフォールバック含む）、`/share/chibi-tts/custom_words.tsv` | `ws://supervisor/core/websocket`（`SUPERVISOR_TOKEN`） |
+| **`ha_addon`** | `APP_MODE=ha_addon`、または `/data/options.json` 存在 / `SUPERVISOR_TOKEN` 設定 | `/data/options.json`（明示 ENV があれば上書き） | `/share/stt-dic/*`（旧パスフォールバック含む）、`/share/chibi-tts/custom_words.tsv`、`/share/{kanaria,haas}-stt/transcripts.jsonl`、`/share/haas-stt/speaker.{wav,gguf}` | `ws://supervisor/core/websocket`（`SUPERVISOR_TOKEN`） |
 | **`docker`** | 上記以外（`compose.yaml` では `APP_MODE=docker` を明示） | 環境変数のみ | `/dic`（`:ro`）、`/logs` | `ws(s)://<host>/api/websocket`（`HA_URL`＋`HA_TOKEN`） |
 
 `docker` モードでは Supervisor discovery（`http://supervisor/discovery`）は実行されず、`HA_URL` / `HA_TOKEN` 未設定時は警告やクラッシュなしでオフライン（手動辞書のみ）動作します。
@@ -27,7 +27,9 @@ cp examples/stt-dic/* dic/
 
 # 3. 起動したいプロファイルを選んでビルド・起動
 #    default = kanaria-stt + chibi-tts
+#    kanaria = kanaria-stt のみ
 #    haas    = haas-stt のみ
+#    chibi   = chibi-tts のみ
 #    all     = 3 サービスすべて
 docker compose --profile all up -d --build
 ```
@@ -52,6 +54,8 @@ Kanaria と Haas を同時起動して比較できるよう、ホスト側ポー
 
 ## 主な設定項目（Docker モード）
 
+全環境変数と既定値の一覧は [`.env.example`](./.env.example) を参照してください。
+
 ### 1. HA エンティティ自動同期（任意）
 
 Home Assistant のプロフィール画面から **長期アクセストークン（LLAT）** を発行し、`.env` に設定します。
@@ -69,17 +73,17 @@ HA_TOKEN=eyJ...
 ### 2. 外部辞書・ログ・Haas Focus Mode
 
 - `./dic` は全コンテナへ読み取り専用（`/dic:ro`）でマウントされます：
-  - `hotwords.txt`（Kanaria ホットワード＋STT 共通読み補正）
-  - `keywords.txt`（Haas カスタム語彙＋STT 共通読み補正、再起動不要）
+  - `hotwords.txt`（Kanaria ホットワード＋STT 共通読み/ファジー補正。デコード時ブースト反映は**再起動必要**、読み/ファジー補正は**再起動不要**で自動反映）
+  - `keywords.txt`（Haas カスタム語彙＋STT 共通読み/ファジー補正、再起動不要）
   - `replace.tsv`（STT 共通置換辞書、再起動不要）
   - `custom_words.tsv`（Chibi TTS カスタム読み辞書、再起動で反映）
-  - `speaker.wav` / `speaker.gguf`（Haas Focus Mode 入力。`HAAS_FOCUS_MODE=true` 時、生成キャッシュ `focus.gguf` は書込可能な `/data/voices/` に保存）
+  - `speaker.wav` / `speaker.gguf`（Haas Focus Mode 入力、再起動で反映。`HAAS_FOCUS_MODE=true` 時、生成キャッシュ `focus.gguf` は書込可能な `/data/voices/` に保存）
 - `./logs` には `LOG_TRANSCRIPTS=true` 時、`kanaria-transcripts.jsonl` / `haas-transcripts.jsonl` が別ファイルで書き出されます（1 世代サイズローテーション・Fail-open）。
 
 ### 3. 環境別チューニング目安
 
 - **Orange Pi 5 Plus（RK3588 / aarch64）**: 高性能コアに合わせて `KANARIA_THREADS=4` / `HAAS_THREADS=4` が目安。Haas の `q4_k` / `q5_k` も実用域です。
-- **Proxmox 9（x86-64 VM / LXC）**: 割り当て vCPU に応じて `THREADS=2〜4`。
+- **Proxmox 9（x86-64 VM / LXC）**: 割り当て vCPU に応じて `KANARIA_THREADS` / `HAAS_THREADS` / `CHIBI_THREADS`（各 `2〜4`）。
 - **`HAAS_GGML_NATIVE`**: ローカルビルド最適化を活かすため既定は `ON`。別世代 CPU のマシンへビルド済みイメージを転送する場合のみ `OFF` に切り替えてください。
 
 ---

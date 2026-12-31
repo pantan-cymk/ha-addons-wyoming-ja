@@ -228,13 +228,13 @@ Proxmox / Docker 実稼働ログ（2026-12-29〜31、`haas-transcripts.jsonl` 95
 
 ### 4.1 運用・再現性ガード設計（Phase 1 で実装）
 1. **上流 Git リファレンスのピン留め**：
-   - `wyoming-chibi-tts/Dockerfile`（`CHIBI_YOMI_REF`, `CHIBI_TTS_REF`）および `wyoming-haas-stt/Dockerfile`（`SPEECH_CPP_REF`）の既定値を `main` から実機動作確認済みのコミット SHA へ固定（ビルド引数での上書きは引き続き可能）。
+   - `wyoming-chibi-tts/Dockerfile`（`CHIBI_YOMI_REF=14a55e047fb4457ca527c20e04637280786b8268`, `CHIBI_TTS_REF=3434ee5d6ce0ce844a524ae7e73387c321b34867`）および `wyoming-haas-stt/Dockerfile`（`SPEECH_CPP_REF=94dd8f5fa0d622f88068a090306c3a88553d2dce`）の既定値を `main` から実機動作確認済みのコミット SHA へ固定（ビルド引数での上書きは引き続き可能）。
 2. **`HF_HOME` の明示**：
    - 全 3 サービスの `Dockerfile` に `HF_HOME=/data/.cache/huggingface` を明示し、`backup_exclude`（`.cache`）と整合させ、コンテナ再作成時のキャッシュ残留・再ダウンロードを防ぐ。
 3. **STT 音声バッファ上限ガード**：
-   - `KanariaSttEventHandler` / `HaasSttEventHandler` の受信バッファに上限（例：最大 60 秒分相当）を設け、`AudioStop` 欠落時のメモリ枯渇を防ぐ。
+   - `KanariaSttEventHandler` / `HaasSttEventHandler` の受信バッファに上限（`compute_max_audio_bytes`：最大 60 秒分・ハード上限 16 MiB）を設け、`AudioStop` 欠落時のメモリ枯渇を防ぐ。
 4. **`compose.yaml` の運用ガード**：
-   - `logging`（`json-file`, `max-size`, `max-file`）を追加して長期常駐時のログ肥大を防止。
+   - `logging`（`json-file`, `max-size: "10m"`, `max-file: "3"`）を追加して長期常駐時のログ肥大を防止。
 
 ### 4.2 TTS 日本語処理の改善設計（Phase 2 で実装）
 
@@ -316,7 +316,7 @@ AI に実装を任せ、人間の目が行き届きにくい前提で品質を�
 
 | フェーズ | 主な内容 | 受け入れ基準（DoD） | ステータス |
 | :--- | :--- | :--- | :---: |
-| **Phase 0**<br>設計・引き継ぎ基盤 | `AGENTS.md`、`docs/DESIGN.md`（本書）、`.gitignore` 拡充（`dic/`, `eval_out/`, `eval_wavs/`） | コード無変更でドキュメントと現実のソースが一致し、別の AI が迷わず引き継げること | **進行中（本 PR）** |
-| **Phase 1**<br>品質テスト基盤 ＋ ローカル評価 ＋ 運用ガード | モデル不要テスト大幅拡充（設定コントラクト・STT 誤爆ガード・ファジー・HA 同期・各 `server.py`・TTS `NothingToSay` 修正）、`scripts/eval_local.py`、上流 SHA ピン留め・`HF_HOME`・STT バッファ上限・`compose.yaml` ログ設定 | `unittest` 全通過（スキップ内訳明示）、Proxmox / Orange Pi 5 で `eval_local.py` によるベースライン JSON・WAV 取得完了 | 未着手 |
+| **Phase 0**<br>設計・引き継ぎ基盤 | `AGENTS.md`、`docs/DESIGN.md`（本書）、`.gitignore` 拡充（`dic/`, `eval_out/`, `eval_wavs/`） | コード無変更でドキュメントと現実のソースが一致し、別の AI が迷わず引き継げること | **完了（PR #3）** |
+| **Phase 1**<br>品質テスト基盤 ＋ ローカル評価 ＋ 運用ガード | モデル不要テスト大幅拡充（設定コントラクト・STT 誤爆ガード・ファジー・HA 同期・各 `server.py`・TTS `NothingToSay` 修正）、`scripts/eval_local.py`、上流 SHA ピン留め・`HF_HOME`・STT バッファ上限・`compose.yaml` ログ設定 | `unittest` 全通過（スキップ内訳明示）、Proxmox / Orange Pi 5 で `eval_local.py` によるベースライン JSON・WAV 取得完了 | **進行中（Phase 1 PR）** |
 | **Phase 2**<br>TTS 日本語処理強化 | `chibi-yomi-words 3`＋ホットリロード、HA/LLM 向け前処理層、`Reading.tokens` ログ、文単位ストリーミング＋文間ポーズ、`pitch_range`/`pitch_shift`・話者動的化、TTS ユニット＆`chibi-yomi` 回帰テスト | Phase 1 ベースラインとの比較で TTFA 短縮・略語/固有名詞/負数読み改善・デグレゼロをローカル確認 | 未着手 |
 | **Phase 3**<br>段階的自動化 | GitHub Actions 軽量 CI（`.github/workflows/ci.yml`）、必要に応じて自宅 Pull 型自動検証 | PR ごとに軽量テスト・コントラクト検証・`ruff` が自動実行されること | 未着手 |

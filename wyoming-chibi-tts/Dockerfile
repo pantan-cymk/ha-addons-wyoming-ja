@@ -1,12 +1,14 @@
 FROM python:3.12-slim
 
-ARG CHIBI_YOMI_REF=main
-ARG CHIBI_TTS_REF=main
+# 実機ビルド・稼働確認済みコミットに既定固定。更新時は --build-arg CHIBI_*_REF=... で上書き可
+ARG CHIBI_YOMI_REF=14a55e047fb4457ca527c20e04637280786b8268
+ARG CHIBI_TTS_REF=3434ee5d6ce0ce844a524ae7e73387c321b34867
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     OMP_WAIT_POLICY=PASSIVE \
-    ORT_DISABLE_TELEMETRY=1
+    ORT_DISABLE_TELEMETRY=1 \
+    HF_HOME=/data/.cache/huggingface
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \

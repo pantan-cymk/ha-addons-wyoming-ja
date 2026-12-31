@@ -1,0 +1,15 @@
+{"id": "norm_decimal_and_period", "category": "normalize", "input": "２４．５度にして。", "expected": "24.5度にして"}
+{"id": "norm_hyphen_and_choon", "category": "normalize", "input": "タイマーを、3-5分にしてー！", "expected": "タイマーを3-5分にしてー"}
+{"id": "norm_spaces_around_jp", "category": "normalize", "input": "明日の 天気 は ?", "expected": "明日の天気は"}
+{"id": "norm_ascii_space_kept", "category": "normalize", "input": "Apple Care について調べて。", "expected": "Apple Careについて調べて"}
+{"id": "filler_leading_comma", "category": "leading_filler", "strip_leading_fillers": true, "input": "お、キュウリについて調べてる。", "expected": "キュウリについて調べてる"}
+{"id": "filler_leading_unconditional", "category": "leading_filler", "strip_leading_fillers": true, "input": "えーと、タイマーを十五分にセット。", "expected": "タイマーを十五分にセット"}
+{"id": "guard_osara_not_stripped", "category": "guard", "strip_leading_fillers": true, "input": "お皿について調べて。", "expected": "お皿について調べて"}
+{"id": "guard_ohayo_not_stripped", "category": "guard", "strip_leading_fillers": true, "input": "おはよう。", "expected": "おはよう"}
+{"id": "guard_oyasumi_not_stripped", "category": "guard", "strip_leading_fillers": true, "input": "おやすみ", "expected": "おやすみ"}
+{"id": "guard_otto_not_stripped", "category": "guard", "strip_leading_fillers": true, "input": "おっとこっちか", "expected": "おっとこっちか"}
+{"id": "guard_ano_denki_not_stripped", "category": "guard", "strip_leading_fillers": true, "input": "あの電気を消して", "expected": "あの電気を消して"}
+{"id": "replace_timer_daiba", "category": "replace", "replacements": ["ダイバーの残り時間 => タイマーの残り時間"], "input": "ダイバーの残り時間は?", "expected": "タイマーの残り時間は"}
+{"id": "replace_regex_minutes", "category": "replace", "replacements": ["re:(\\d+)ふん => \\1分"], "input": "タイマーを15ふんにセット。", "expected": "タイマーを15分にセット"}
+{"id": "replace_arrow_and_tab", "category": "replace", "replacements": ["残りさま -> 残り時間", "起き時間\t残り時間"], "input": "タイマーの起き時間。", "expected": "タイマーの残り時間"}
+{"id": "normalize_disabled_keeps_punct", "category": "normalize_off", "normalize_text": false, "input": "明日の天気は？", "expected": "明日の天気は？"}

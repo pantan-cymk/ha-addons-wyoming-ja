@@ -1,9 +1,16 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   kanaria-stt:
     build:
       context: ./wyoming-kanaria-stt
     container_name: wyoming-kanaria-stt
     restart: unless-stopped
+    logging: *default-logging
     profiles: ["kanaria", "default", "all"]
     ports:
       - "${KANARIA_HOST_PORT:-10300}:10300"
@@ -48,6 +55,7 @@ services:
         GGML_NATIVE: ${HAAS_GGML_NATIVE:-ON}
     container_name: wyoming-haas-stt
     restart: unless-stopped
+    logging: *default-logging
     profiles: ["haas", "all"]
     ports:
       - "${HAAS_HOST_PORT:-10301}:10300"
@@ -88,6 +96,7 @@ services:
       context: ./wyoming-chibi-tts
     container_name: wyoming-chibi-tts
     restart: unless-stopped
+    logging: *default-logging
     profiles: ["chibi", "default", "all"]
     ports:
       - "${CHIBI_HOST_PORT:-10200}:10200"

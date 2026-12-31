@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "description": "Anonymized local evaluation cases covering rule-based short replies, HA sensor/weather/time formats, acronyms/proper nouns, long multi-sentence news/LLM-style outputs, and empty/emoji boundary inputs.",
+  "cases": [
+    {
+      "id": "rule_timer_set",
+      "category": "rule_short",
+      "text": "十五分のタイマーをセットしました。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "rule_timer_remain",
+      "category": "rule_short",
+      "text": "11分21秒経過しています。残りは3分39秒です。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "rule_shopping_add",
+      "category": "rule_short",
+      "text": "ショッピングリストに卵を追加しました。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "rule_alert_short",
+      "category": "rule_short",
+      "text": "コアスイッチに異常が起きています。再起動します。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "weather_negative_temp",
+      "category": "weather_units",
+      "text": "明日の自宅は晴れ、最高9.7度、最低-0.3度です。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "weather_morning_long",
+      "category": "weather_long",
+      "text": "おはようございます。睡眠時設定をオフにしました。今日の自宅はくもり、現在3.8度、最高8.1度、最低2.7度、予想降水量5.6ミリです。降水確率は31パーセントです。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "acronyms_jr_ic_suica",
+      "category": "acronyms",
+      "text": "スイカは果実を食用にする栽培植物です。一方、SuicaはJR東日本が発行するIC乗車カードです。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "acronyms_windows_ai",
+      "category": "acronyms",
+      "text": "Windows 11 は AI の機能を活用したオペレーティングシステムです。AI関連株の回復も注目されています。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "long_news_summary",
+      "category": "llm_long",
+      "text": "JR西日本の運行システムトラブルにより在来線が一時停止しましたが、復旧して運転再開しました。2026年1月から12月下旬までの統計では前年比17倍の増加が報告され、年末年始の備えが重要視されています。また、東北地方は青森、岩手、宮城、秋田、山形、福島の6県で構成されています。",
+      "expect_audio": true,
+      "roundtrip": true
+    },
+    {
+      "id": "boundary_emoji_only",
+      "category": "boundary",
+      "text": "😀🔔✨",
+      "expect_audio": false,
+      "roundtrip": false
+    },
+    {
+      "id": "boundary_symbols_only",
+      "category": "boundary",
+      "text": "...!!!???",
+      "expect_audio": false,
+      "roundtrip": false
+    }
+  ]
+}

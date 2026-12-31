@@ -233,6 +233,8 @@ class TestContracts(unittest.TestCase):
                 )
                 self.assertIn("HF_HOME=/data/.cache/huggingface", df_text)
                 self.assertIn("HEALTHCHECK", df_text)
+                if service_dir_name == "wyoming-chibi-tts":
+                    self.assertIn("COPY tts_text.py /app/tts_text.py", df_text)
                 # Ensure any upstream git *_REF default ARG is pinned (not floating on 'main')
                 for match in re.finditer(r"^ARG\s+([A-Z0-9_]+_REF)=(\S+)", df_text, re.MULTILINE):
                     arg_name, arg_val = match.group(1), match.group(2)

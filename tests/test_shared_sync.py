@@ -39,7 +39,14 @@ class TestSharedSync(unittest.TestCase):
         }
         self.assertEqual(
             names,
-            {"__init__.py", "runtime.py", "healthcheck.py", "discovery.py"},
+            {
+                "__init__.py",
+                "runtime.py",
+                "healthcheck.py",
+                "discovery.py",
+                "watchers.py",
+                "transcript_logger.py",
+            },
         )
 
 

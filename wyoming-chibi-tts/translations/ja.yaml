@@ -7,6 +7,38 @@ configuration:
     name: 話速
     description: >-
       読み上げ速度の倍率（0.5〜2.0、既定 1.0）。1.05〜1.15 程度で少しキビキビした応答になります。
+  pitch_range:
+    name: 抑揚の幅（pitch_range）
+    description: >-
+      発話内のピッチ変動幅の倍率（0.0〜3.0、既定 1.0）。大きくすると抑揚が豊かに、小さくすると落ち着いた平坦な読み上げになります。
+  pitch_shift:
+    name: 声の高さ（pitch_shift）
+    description: >-
+      対数 F0 オフセットによる声の高さ調整（-0.5〜0.5、既定 0.0）。約 0.058 が半音に相当します。
+  preprocess_text:
+    name: TTS テキスト前処理
+    description: >-
+      Markdown・URL・絵文字の安全な除去と、負数（-0.3度 → マイナス0.3度）・HA センサー単位（℃ / % / hPa / kWh / W 等）・時刻（HH:MM）の正規化を行います。
+  stream_sentences:
+    name: 文単位ストリーミング配信
+    description: >-
+      長文を 1 文ごとに合成・順次送出し、初回発声までの待ち時間（TTFA）を短縮します。
+  sentence_pause_ms:
+    name: 文間ポーズ（ms）
+    description: >-
+      文単位ストリーミング時に文と文の間へ挿入する無音時間（0〜1000 ms、既定 120）。
+  log_utterances:
+    name: 発話履歴ログ保存（JSONL）
+    description: >-
+      入力テキスト・前処理後テキスト・TTFA・処理時間などを /share/chibi-tts/utterances.jsonl へ永続保存します（1 世代サイズローテーション対応）。
+  log_utterances_max_kb:
+    name: 発話ログ上限サイズ（KB）
+    description: >-
+      utterances.jsonl を .1 へローテーションする上限サイズ（64〜102400 KB、既定 1024）。
+  log_readings:
+    name: 読み・アクセント列（Reading.tokens）記録
+    description: >-
+      chibi-yomi が生成したカナ読みとアクセント核記号をログおよび JSONL へ記録し、読み誤りデバッグを容易にします。
   threads:
     name: CPU スレッド数
     description: >-

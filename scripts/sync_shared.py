@@ -34,6 +34,8 @@ TTS_MODULES = (
     "runtime.py",
     "healthcheck.py",
     "discovery.py",
+    "watchers.py",
+    "transcript_logger.py",
 )
 
 SYNC_MANIFEST: dict[str, tuple[str, ...]] = {

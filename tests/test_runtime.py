@@ -175,6 +175,23 @@ class TestRuntime(unittest.TestCase):
             Path("/override/words.tsv"),
         )
 
+    def test_resolve_tts_paths_dual_mode(self) -> None:
+        from wyoming_ja_common.runtime import resolve_tts_paths
+
+        ha_paths = resolve_tts_paths("ha_addon", env={})
+        self.assertEqual(ha_paths.custom_words_path, Path("/share/chibi-tts/custom_words.tsv"))
+        self.assertEqual(ha_paths.utterances_log_path, Path("/share/chibi-tts/utterances.jsonl"))
+
+        docker_paths = resolve_tts_paths("docker", env={})
+        self.assertEqual(docker_paths.custom_words_path, Path("/dic/custom_words.tsv"))
+        self.assertEqual(docker_paths.utterances_log_path, Path("/logs/chibi-utterances.jsonl"))
+
+        override_paths = resolve_tts_paths(
+            "docker",
+            env={"LOG_DIR": "/var/log/wyoming", "UTTERANCES_LOG_FILE": "/tmp/custom.jsonl"},
+        )
+        self.assertEqual(override_paths.utterances_log_path, Path("/tmp/custom.jsonl"))
+
 
 if __name__ == "__main__":
     unittest.main()

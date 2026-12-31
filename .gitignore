@@ -5,4 +5,7 @@ __pycache__/
 .venv/
 *.log
 .env
+dic/
 logs/
+eval_out/
+eval_wavs/

@@ -106,13 +106,24 @@ services:
       PORT: "10200"
       DATA_DIR: /data
       DIC_DIR: /dic
+      LOG_DIR: /logs
+      UTTERANCES_LOG_FILE: /logs/chibi-utterances.jsonl
       DEFAULT_VOICE: ${CHIBI_DEFAULT_VOICE:-mio}
       SPEED: ${CHIBI_SPEED:-1.0}
+      PITCH_RANGE: ${CHIBI_PITCH_RANGE:-1.0}
+      PITCH_SHIFT: ${CHIBI_PITCH_SHIFT:-0.0}
+      PREPROCESS_TEXT: ${CHIBI_PREPROCESS_TEXT:-true}
+      STREAM_SENTENCES: ${CHIBI_STREAM_SENTENCES:-true}
+      SENTENCE_PAUSE_MS: ${CHIBI_SENTENCE_PAUSE_MS:-120}
+      LOG_UTTERANCES: ${CHIBI_LOG_UTTERANCES:-false}
+      LOG_UTTERANCES_MAX_KB: ${CHIBI_LOG_UTTERANCES_MAX_KB:-1024}
+      LOG_READINGS: ${CHIBI_LOG_READINGS:-false}
       THREADS: ${CHIBI_THREADS:-2}
       DEBUG: ${DEBUG:-false}
     volumes:
       - chibi_data:/data
       - ${DIC_HOST_DIR:-./dic}:/dic:ro
+      - ${LOGS_HOST_DIR:-./logs}:/logs
 
 volumes:
   kanaria_data:

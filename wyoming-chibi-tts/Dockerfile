@@ -30,6 +30,7 @@ RUN if [ "$(uname -m)" = "x86_64" ]; then \
       "huggingface_hub>=0.25.0,<2"
 
 COPY wyoming_ja_common /app/wyoming_ja_common
+COPY tts_text.py /app/tts_text.py
 COPY server.py /app/server.py
 
 EXPOSE 10200

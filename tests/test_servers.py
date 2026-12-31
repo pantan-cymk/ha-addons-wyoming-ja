@@ -304,7 +304,9 @@ class TestKanariaServer(unittest.TestCase):
 
         handler.engine = _BoomEngine()
         asyncio.run(handler.handle_event(stubs["wyoming.audio"].AudioChunk(rate=16000, width=2, channels=1, audio=tone[:3000]).event()))
-        asyncio.run(handler.handle_event(stubs["wyoming.audio"].AudioStop().event()))
+        with self.assertLogs("wyoming_kanaria_stt", level="ERROR") as cm:
+            asyncio.run(handler.handle_event(stubs["wyoming.audio"].AudioStop().event()))
+        self.assertTrue(any("Transcription failed" in msg for msg in cm.output))
         self.assertEqual(handler.written_events[-1].type, "transcript")
         self.assertEqual(handler.written_events[-1].data["text"], "")
 
@@ -495,6 +497,148 @@ class TestChibiTtsServer(unittest.TestCase):
         self.assertEqual(types_sent[0], "audio-start")
         self.assertEqual(types_sent[-1], "audio-stop")
         self.assertIn("audio-chunk", types_sent)
+
+    def test_chibi_dynamic_voices_streaming_prosody_hotreload_and_jsonl(self) -> None:
+        self._require_numpy()
+        import json
+        import numpy as np
+        from wyoming_ja_common.transcript_logger import TtsUtteranceJsonlLogger
+
+        mod, stubs = _load_service_module("wyoming-chibi-tts", "chibi_phase2_test")
+        info = stubs["wyoming.info"].Info(name="chibi-tts")
+
+        # Dynamic voice discovery from model.config.voices + fallback
+        model = types.SimpleNamespace(
+            config=types.SimpleNamespace(voices=["mio", "yamato", "custom_spk"], max_tokens=200)
+        )
+        self.assertEqual(mod.resolve_available_voices(model), ["mio", "yamato", "custom_spk"])
+        self.assertEqual(mod.resolve_available_voices(types.SimpleNamespace()), ["mio", "yamato"])
+
+        # Wire stub stage APIs for sentence-level streaming
+        utterance_calls: list[dict[str, object]] = []
+
+        def _fake_sentences(text: str) -> list[str]:
+            return [s.strip() for s in text.split("。") if s.strip()]
+
+        def _fake_finished(text: str) -> str:
+            return text if text.endswith("。") else text + "。"
+
+        def _fake_model_input(symbols, pitch):
+            return symbols, tuple(range(len(symbols))), pitch
+
+        def _fake_utterance(m, ids, stress, voice, speed=1.0, pitch_shift=0.0, seed=0, pitch_range=1.0):
+            utterance_calls.append(
+                {
+                    "voice": voice,
+                    "speed": speed,
+                    "pitch_shift": pitch_shift,
+                    "pitch_range": pitch_range,
+                    "seed": seed,
+                }
+            )
+            return np.full(2400, 0.25, dtype=np.float32), {}
+
+        stubs["chibi_tts.text"].sentences = _fake_sentences
+        stubs["chibi_tts.text"].finished = _fake_finished
+        stubs["chibi_tts.text"].shorter = lambda s: [s[: len(s) // 2], s[len(s) // 2 :]]
+        stubs["chibi_tts.text"].model_input = _fake_model_input
+        stubs["chibi_tts.infer"].utterance = _fake_utterance
+        stubs["chibi_tts.infer"].TOKEN_MARGIN = 12
+
+        class _FakeWords:
+            def __init__(self, d: dict[str, str]) -> None:
+                self.readings = dict(d)
+
+            def with_words(self, entries: list[tuple[str, str]]) -> "_FakeWords":
+                merged = dict(self.readings)
+                for w, r in entries:
+                    merged[w] = r
+                return _FakeWords(merged)
+
+        read_inputs: list[str] = []
+
+        class _FakeYomi:
+            def __init__(self) -> None:
+                self.words = _FakeWords({"hello": "ハロー"})
+
+            def read(self, piece: str):
+                read_inputs.append(piece)
+                return types.SimpleNamespace(
+                    tokens=f"TOKEN:{piece}",
+                    symbols=("<bos>", "a", "<eos>"),
+                    pitch=(0, 1, 0),
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            custom_path = Path(tmp) / "custom_words.tsv"
+            custom_path.write_text("書斎\tショサイ\n", encoding="utf-8")
+            log_path = Path(tmp) / "chibi-utterances.jsonl"
+
+            yomi = _FakeYomi()
+            watcher = mod.HotReloadCustomWords(custom_path, yomi.words)
+            utterance_logger = TtsUtteranceJsonlLogger(log_path, enabled=True)
+
+            handler = mod.ChibiTtsEventHandler(
+                info,
+                model,
+                yomi,
+                mod.resolve_available_voices(model),
+                "mio",
+                1.1,
+                "speed",
+                asyncio.Lock(),
+                pitch_range=1.2,
+                pitch_shift=0.058,
+                preprocess_text=True,
+                stream_sentences=True,
+                sentence_pause_ms=100,
+                log_readings=True,
+                custom_words_watcher=watcher,
+                utterance_logger=utterance_logger,
+            )
+
+            ev = stubs["wyoming.tts"].Synthesize(
+                text="最低-0.3℃です。アラームは07:30です。",
+                voice={"name": "custom_spk"},
+            ).event()
+            asyncio.run(handler.handle_event(ev))
+
+            # Hot reload applied custom_words.tsv
+            self.assertEqual(yomi.words.readings["書斎"], "ショサイ")
+            # Preprocessing converted -0.3℃ and 07:30 before yomi.read()
+            self.assertEqual(read_inputs, ["最低マイナス0.3度です", "アラームは7時30分です"])
+            # Streaming called utterance() twice with prosody params and incrementing seeds
+            self.assertEqual(len(utterance_calls), 2)
+            self.assertEqual(utterance_calls[0]["voice"], "custom_spk")
+            self.assertEqual(utterance_calls[0]["pitch_range"], 1.2)
+            self.assertEqual(utterance_calls[0]["pitch_shift"], 0.058)
+            self.assertEqual(utterance_calls[0]["seed"], 0)
+            self.assertEqual(utterance_calls[1]["seed"], 1)
+
+            # Audio chunks include 2 sentences (2400*2*2=9600B) + 100ms pause (2400*2=4800B) = 14400B
+            total_pcm = sum(len(e.data["audio"]) for e in handler.written_events if e.type == "audio-chunk")
+            self.assertEqual(total_pcm, (2400 + 2400 + 2400) * 2)
+
+            # Persistent JSONL utterance log recorded full entry + Reading.tokens
+            rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["voice"], "custom_spk")
+            self.assertEqual(rows[0]["sentences"], 2)
+            self.assertTrue(rows[0]["changed"])
+            self.assertEqual(rows[0]["status"], "ok")
+            self.assertEqual(
+                rows[0]["readings"],
+                ["TOKEN:最低マイナス0.3度です", "TOKEN:アラームは7時30分です"],
+            )
+
+            # Emoji-only input hits empty_fallback without calling utterance()
+            handler.written_events.clear()
+            ev_empty = stubs["wyoming.tts"].Synthesize(text="😀🔔✨", voice={"name": "mio"}).event()
+            asyncio.run(handler.handle_event(ev_empty))
+            self.assertEqual(len(utterance_calls), 2)
+            rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(rows[-1]["status"], "empty_fallback")
+            self.assertEqual(rows[-1]["sentences"], 0)
 
 
 if __name__ == "__main__":

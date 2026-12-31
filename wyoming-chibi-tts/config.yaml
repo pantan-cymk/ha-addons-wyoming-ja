@@ -1,5 +1,5 @@
 name: "Wyoming Chibi TTS"
-version: "0.2.1"
+version: "0.3.0"
 slug: "wyoming_chibi_tts"
 description: "超軽量な日本語TTS (simulacra-inc/chibi-tts + chibi-yomi) のWyomingサーバー"
 url: "https://github.com/pantan-cymk/ha-addons-wyoming-ja/tree/main/wyoming-chibi-tts"
@@ -23,10 +23,26 @@ map:
 options:
   default_voice: "mio"
   speed: 1.0
+  pitch_range: 1.0
+  pitch_shift: 0.0
+  preprocess_text: true
+  stream_sentences: true
+  sentence_pause_ms: 120
+  log_utterances: false
+  log_utterances_max_kb: 1024
+  log_readings: false
   threads: 2
   debug: false
 schema:
   default_voice: "list(mio|yamato)"
   speed: "float(0.5,2.0)"
+  pitch_range: "float(0.0,3.0)"
+  pitch_shift: "float(-0.5,0.5)"
+  preprocess_text: bool
+  stream_sentences: bool
+  sentence_pause_ms: "int(0,1000)"
+  log_utterances: bool
+  log_utterances_max_kb: "int(64,102400)"
+  log_readings: bool
   threads: "int(1,16)"
   debug: bool

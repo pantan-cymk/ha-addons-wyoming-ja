@@ -1,10 +1,10 @@
 # 設計書：ha-addons-wyoming-ja アーキテクチャ・内部設計・品質保証戦略
 
 - **最終更新日**：2026-12-31
-- **対象リポジトリ**：`pantan-cymk/ha-addons-wyoming-ja`（基準コミット：`main` / PR #2 マージ時点）
+- **対象リポジトリ**：`pantan-cymk/ha-addons-wyoming-ja`（Phase 1 PR #4 マージ・Phase 2 実装反映時点）
 - **本書の読み方**：
   - **第 2 章（As-Is）** は現在のソースコードから抽出した**実装済みの事実**のみを記載します。
-  - **第 4 章（To-Be）** および **第 5・7 章** は**これから実装する改善設計・品質戦略・ロードマップ**です。
+  - **第 4 章（To-Be）** および **第 5・7 章** は**改善設計・品質戦略・ロードマップ**です。
   - 実装済みの挙動と計画中の仕様を混同しないよう、進捗に応じて第 7 章のステータス表と各章を更新してください。
 
 ---
@@ -36,7 +36,7 @@ flowchart LR
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
 | `wyoming-kanaria-stt` | 日本語 STT（高速重視） | `Parakeet-Inc/kanaria` v1.0 / `sherpa-onnx`（フォールバック: 公式 ORT） | `0.6.0` | `10300/tcp` | `10300` | Pi 4 等での速度最優先・日常コマンド |
 | `wyoming-haas-stt` | 日本語 STT（高精度・高機能） | `third-intelligence/Haas-ja-v1.5` GGUF / `speech.cpp` | `0.3.0` | `10300/tcp` | `10301` | Orange Pi 5 / Proxmox 等での高精度・言い直し吸収・Focus Mode |
-| `wyoming-chibi-tts` | 日本語 TTS（超軽量・24 kHz） | `simulacra-inc/chibi-tts` + `chibi-yomi` / PyTorch CPU | `0.2.1` | `10200/tcp` | `10200` | 話者 `mio` / `yamato` による低遅延日本語応答 |
+| `wyoming-chibi-tts` | 日本語 TTS（超軽量・24 kHz） | `simulacra-inc/chibi-tts` + `chibi-yomi` / PyTorch CPU | `0.3.0` | `10200/tcp` | `10200` | 話者 `mio` / `yamato`（動的検出）による低遅延・文単位ストリーミング日本語応答 |
 
 ---
 
@@ -71,10 +71,10 @@ flowchart TB
    - `ha_addon`：`DEFAULT_OPTIONS` → `/data/options.json` → 明示的に設定された環境変数
    - `docker`：`DEFAULT_OPTIONS` → 明示的に設定された環境変数（`options.json` は無視）
    - 型付き環境変数（`int`, `float`, `bool`, `str_strip`）に空文字 `""` が渡された場合は未設定扱い（`compose.yaml` の `${VAR:-}` 互換）。
-3. **パス解決（`resolve_stt_paths` / `resolve_tts_custom_words_path`）**：
+3. **パス解決（`resolve_stt_paths` / `resolve_tts_paths`）**：
    - `ha_addon`（STT）：共通辞書 `/share/stt-dic/{hotwords.txt,keywords.txt,replace.tsv}` を最優先し、未配置時は旧パス `/share/{kanaria,haas}-stt/` へ自動フォールバック。ログは `/share/{kanaria,haas}-stt/transcripts.jsonl`。
-   - `ha_addon`（TTS）：`/share/chibi-tts/custom_words.tsv`（`CUSTOM_WORDS_FILE` で上書き可）。
-   - `docker`（STT / TTS）：`/dic`（読み取り専用マウント）配下の各ファイル、ログは `/logs/`（`compose.yaml` では `TRANSCRIPTS_LOG_FILE` でサービス別に分離）。キャッシュは `<DATA_DIR>/ha_entities_cache.json`。
+   - `ha_addon`（TTS）：カスタム辞書 `/share/chibi-tts/custom_words.tsv`（`CUSTOM_WORDS_FILE` で上書き可）、発話ログ `/share/chibi-tts/utterances.jsonl`（`UTTERANCES_LOG_FILE` で上書き可）。
+   - `docker`（STT / TTS）：`/dic`（読み取り専用マウント）配下の各ファイル、ログは `/logs/`（`kanaria-transcripts.jsonl` / `haas-transcripts.jsonl` / `chibi-utterances.jsonl`）。キャッシュは `<DATA_DIR>/ha_entities_cache.json`。
 
 ### 2.2 共通モジュールとベンダリング構造
 
@@ -86,10 +86,10 @@ HAOS Supervisor のローカルビルド制約（各アドオンディレクト�
 | `runtime.py` | デュアルモード判定、設定読込、パス・ポート解決 | ○ | ○ | ○ |
 | `healthcheck.py` | 軽量 TCP `describe` プローブ（重い import より前に実行） | ○ | ○ | ○ |
 | `discovery.py` | Supervisor Discovery 登録（`docker` モードでは no-op） | ○ | ○ | ○ |
-| `audio.py` | PCM→16 kHz mono float32 変換、無音トリム＆パディング、WAV エンコード | ○ | ○ | - |
-| `watchers.py` | `mtime_ns` + `size` ベースのファイル変更監視（`HotReloadFileList`） | ○ | ○ | -（※Phase 2 で追加予定） |
+| `audio.py` | PCM→16 kHz mono float32 変換、無音トリム＆パディング、WAV エンコード、バッファ上限算出 | ○ | ○ | - |
+| `watchers.py` | `mtime_ns` + `size` ベースのファイル変更監視（`HotReloadFileList` / `file_sig`） | ○ | ○ | ○ |
 | `text_cleaner.py` | 5 段階日本語 STT クレンジング、`SudachiPostProcessor`、`HotReloadReplaceRules` | ○ | ○ | - |
-| `transcript_logger.py` | Fail-open JSONL ログ追記＆1 世代サイズローテーション（`.1`） | ○ | ○ | - |
+| `transcript_logger.py` | Fail-open 1 世代サイズローテーション JSONL ロガー（STT `TranscriptJsonlLogger` / TTS `TtsUtteranceJsonlLogger`） | ○ | ○ | ○ |
 | `ha_sync.py` | HA Assist 公開エンティティ自動同期（Supervisor / 直接 WS 両対応） | ○ | ○ | - |
 
 ### 2.3 起動・ヘルスチェック・シャットダウン（3 サービス共通）
@@ -182,53 +182,49 @@ flowchart LR
 - 優先順は `primary_entity_terms (alias/custom name)` ＞ `area_terms` ＞ `fallback_entity_terms` で重複排除し、`max_terms` 件まで保持。`_clean_ha_phrase` で 2〜24 文字以外の語・`domain.entity_id` 形式・数字/記号のみの語を除外。
 - 変更時のみ整数 `version` をインクリメントし、`SudachiPostProcessor` や `load_active_keywords` が O(1) で再構築を検知（`auth_invalid` や `websockets` 未導入時は警告して手動辞書のみで Fail-open 継続）。
 
-### 2.5 TTS 内部設計（Chibi TTS：現行 As-Is）
+### 2.5 TTS 内部設計（Chibi TTS：現行 As-Is / v0.3.0）
 
 ```mermaid
 flowchart TD
-    Init["起動: ensure_models()"] --> Merge["base words.tsv + custom_words.tsv<br/>を単純テキスト連結 -> words_merged.tsv"]
-    Merge --> Load["load_tts_model() & load_yomi_reader()<br/>ウォームアップ ('準備が完了しました。')"]
-    Load --> Ev["Wyoming Synthesize(text, voice) 受信"]
-    Ev --> Lock["synth_lock 取得 -> asyncio.to_thread(synthesize_pcm)"]
-    Lock --> Speak["speak_tts(model, yomi, text.strip(), voice, **kwargs)<br/>※ネイティブ speed パラメータ自動検出"]
-    Speak --> Wsola{"speed != 1.0 かつ<br/>ネイティブ未対応?"}
-    Wsola -->|"Yes"| Stretch["wsola_time_stretch()<br/>(NumPy 30ms Hann窓・ピッチ維持)"]
-    Wsola -->|"No"| PCM["clip(-1,1) -> int16 PCM (24kHz mono)"]
-    Stretch --> PCM
-    PCM --> Send["AudioStart -> 全文 AudioChunk (4096B 単位) 一括送出 -> AudioStop"]
+    Init["起動: ensure_models() -> load_tts_model() & load_yomi_reader(base words.tsv)<br/>resolve_available_voices(model.config.voices)"] --> Ev["Wyoming Synthesize(text, voice) 受信"]
+    Ev --> Norm["1. 外科的前処理 preprocess_tts_text() (ON/OFF 可)<br/>Markdown/URL/絵文字除去, 負数(-0.3度->マイナス0.3度), HA単位, HH:MM"]
+    Norm --> Lock["2. synth_lock 取得 & custom_words.tsv ホットリロード<br/>(HotReloadCustomWords + chibi-yomi-words 3, 不正行スキップ)"]
+    Lock --> Stream{"stream_sentences=True かつ<br/>stage API 有効?"}
+    Stream -->|"Yes"| Split["3a. sentences(finished(cleaned)) で文分割<br/>1文ずつ yomi.read() -> model_input() -> utterance()<br/>(speed / pitch_range / pitch_shift, ピーク0.99制限)"]
+    Split --> Chunk["AudioStart -> 文ごとに即 AudioChunk 送出<br/>(+ 文間 sentence_pause_ms 無音) -> AudioStop"]
+    Stream -->|"No / フォールバック"| Batch["3b. speak_tts() (+ WSOLA必要時) -> 一括 AudioChunk -> AudioStop"]
+    Chunk --> Log["4. AudioStop 後に TtsUtteranceJsonlLogger 追記<br/>(chibi-utterances.jsonl / 1世代ローテ / 任意で Reading.tokens)"]
+    Batch --> Log
 ```
 
-#### 現行 As-Is で確認済みの制約・潜在バグ
-1. **カスタム辞書の `chibi-yomi-words 2` 制約**：
-   - 現行 `ensure_models()` は標準 `words.tsv`（先頭行が英語専用 `chibi-yomi-words 2`）の末尾に `custom_words.tsv` を単純連結しているため、上流 `chibi_yomi/words.py` の `check_word()` により **4 文字以上の英字かつアクセント記号なしのカタカナしか受理されない**。漢字の部屋名・人名、3 文字以下の略語（`JR`, `IC`, `AI`, `LED` 等）、アクセント核 `'` 指定を書くと起動時に `ValueError` が発生する。
-2. **`NothingToSay` 例外の捕捉漏れ**：
-   - `server.py` は `chibi_yomi.NothingToRead` を `except` しているが、上流 `chibi_tts.infer.speak()` は内部で `NothingToRead` を吸収し、読める文がゼロの場合に **`chibi_tts.infer.NothingToSay`** を送出する。絵文字・記号のみの入力時に例外がすり抜ける。
+- **Phase 1〜2 で解消済みの旧制約**：
+  - 旧 `words_merged.tsv` 単純連結による `chibi-yomi-words 2` 制約（漢字・略語・アクセント核不可）→ `HotReloadCustomWords` による `chibi-yomi-words 3` 原子再構築へ刷新。
+  - `NothingToSay` 捕捉漏れ → `NothingToRead` / `NothingToSay` 両捕捉＋前処理後空文字の即無音フォールバックへ修正。
+  - コンテナ再起動による TTS ログ消失 → STT と共通の `RotatingJsonlLogger`（`TtsUtteranceJsonlLogger`）で `/logs/chibi-utterances.jsonl`（HAOS: `/share/chibi-tts/utterances.jsonl`）へ永続保存。
 
 ---
 
-## 3. 実稼働ログから抽出した課題と改善ターゲット
+## 3. 実稼働ログ・実機ベースラインから抽出した課題と改善ターゲット
 
-Proxmox / Docker 実稼働ログ（2026-12-29〜31、`haas-transcripts.jsonl` 95 件および `chibi.log` 80 行）の分析から、以下の実運用パターンが確認されています。
+Proxmox / Docker 実稼働ログ（2026-12-29〜31、`haas-transcripts.jsonl` 95 件および `chibi.log` 80 行）に加え、Phase 1 完了時の Proxmox（x86-64）3 サービス同時起動ベースライン（`eval_local.py` / `20261231_210326`）から、以下の実運用パターンが確認されています。
 
-### 3.1 STT（Haas 実稼働）から見えた事実と課題
-- **動作実績**：`haas-ja-v1.5-q8_0-intended` で 1 発話 **550〜950 ms** 程度の高速推論を実現。`大麻を十五分にセット` → `タイマーを十五分にセット` の読み一致補正、語頭 `お、` の除去、`おはよう` / `おやすみ` の保護が実戦で正常に機能。
+### 3.1 STT（Haas / Kanaria 実測）から見えた事実と課題
+- **動作実績**：`haas-ja-v1.5-q8_0-intended` で 1 発話 **550〜950 ms** 程度の高速推論を実現。`eval_local.py` の 28.45 秒ニュース長文（`long_news_summary`）でも **Haas は CER 0.0%（3,959 ms）**、小数・単位混じり文（`3.8度`, `5.6ミリ`, `17倍`）も完全一致。一方 **Kanaria は約 2 倍高速**だが小数点落ち（`9.7度` → `九十七度`）や `17倍` → `七倍` の傾向あり。
 - **課題 ①（4 モーラ誤認識によるルールベース取りこぼし）**：`ダイバーの残り時間は`、`タイマーの起き時間`、`タイマーが残りさま`、`北海道の残り時間は` のように崩れ、複数回言い直すケースが発生。`ダイバー`（4 モーラ）は `sudachi_fuzzy_fix` の 5 モーラ以上ガードで正しく除外されているため、誤爆ガードは維持しつつ **`replace.tsv` で個別に拾う運用** および回帰テスト整備が適切。
-- **課題 ②（雑音通過による空出力）**：95 件中 9 件で `trimmed_sec` 1.0〜6.9 秒・推論 400〜1,626 ms 実行後に `raw=""` を返却。Phase 1 のローカル評価で実環境雑音に対するトリム挙動を可視化する。
+- **課題 ②（雑音通過による空出力）**：95 件中 9 件で `trimmed_sec` 1.0〜6.9 秒・推論 400〜1,626 ms 実行後に `raw=""` を返却。
 
-### 3.2 TTS（Chibi 実稼働）から見えた事実と課題
-- **動作実績**：短文応答は **126〜276 ms** と極めて高速（`speed=1.00 [bypass]`）。
-- **課題 ①（長文ニュース・要約・天気まとめの初回発声待ち時間）**：15〜33 秒の長文応答がすでに日常的に発生しており、最大 **32.58 秒の音声で 1,943 ms（約 2 秒）**、朝の天気まとめ（21.41 秒）で **1,388 ms** の一括合成待ちが発生。文単位ストリーミングによる TTFA 短縮の体感効果が大きい。
-- **課題 ②（実発話に頻出する略語・難読・記号）**：
-  - 略語・固有名詞：`JR東日本`、`JR予讃線`、`IC乗車カード`、`AI`、`AI関連株`、`NATO`、`Suica`、`Apple Care`、`Windows 11`
-  - 表記・記号・数値：`最低-0.3度`（半角ハイフンのマイナス温度）、`8億7000万件超`、引用符付き英語（`"The Antarctic"`）、ひらがなカタカナ混在（`夏きゅうリ`）、文間の半角スペース混入
+### 3.2 TTS（Chibi 実測）から見えた事実と課題
+- **動作実績**：Proxmox 2 スレッド CPU で **RTFx 43〜58 倍**、全ケース `clip_ratio: 0.0`、`boundary_emoji_only` / `boundary_symbols_only` は `0.10s / 1〜2 ms` で正常フォールバック。
+- **実機ベースラインで確定した TTS バグ（Phase 2 で修正）**：`weather_negative_temp`（`最低-0.3度です。`）で Kanaria・Haas の両方からマイナスが消失（`最低0.3度です`）し、`chibi-yomi` が `-` を読み飛ばすバグを特定。一方、`9.7度`・`2026年1月`・`17倍`・`Windows 11`・`AI`・`JR`・`IC`・`Suica` は既に高精度に発音できていたため、前処理は外科的・保守的に限定。
+- **長文の初回発声待ち時間（TTFA）**：Phase 1 一括合成ベースラインでは `long_news_summary`（28.45 秒）で **TTFA 476 ms / Total 490 ms**、`weather_morning_long`（17.17 秒）で **TTFA 311 ms / Total 319 ms**（実稼働 Orange Pi 5 等では 1.4〜2.0 秒級）。Phase 2 の文単位ストリーミングで TTFA を大幅短縮。
 
 ---
 
-## 4. 今後の改善設計（To-Be）
+## 4. 改善設計リファレンス（Phase 1 / Phase 2 反映済み）
 
-### 4.1 運用・再現性ガード設計（Phase 1 で実装）
+### 4.1 運用・再現性ガード設計（Phase 1 実装済み）
 1. **上流 Git リファレンスのピン留め**：
-   - `wyoming-chibi-tts/Dockerfile`（`CHIBI_YOMI_REF=14a55e047fb4457ca527c20e04637280786b8268`, `CHIBI_TTS_REF=3434ee5d6ce0ce844a524ae7e73387c321b34867`）および `wyoming-haas-stt/Dockerfile`（`SPEECH_CPP_REF=94dd8f5fa0d622f88068a090306c3a88553d2dce`）の既定値を `main` から実機動作確認済みのコミット SHA へ固定（ビルド引数での上書きは引き続き可能）。
+   - `wyoming-chibi-tts/Dockerfile`（`CHIBI_YOMI_REF=14a55e047fb4457ca527c20e04637280786b8268`, `CHIBI_TTS_REF=3434ee5d6ce0ce844a524ae7e73387c321b34867`）および `wyoming-haas-stt/Dockerfile`（`SPEECH_CPP_REF=94dd8f5fa0d622f88068a090306c3a88553d2dce`）の既定値を実機動作確認済みのコミット SHA へ固定（ビルド引数での上書きは引き続き可能）。
 2. **`HF_HOME` の明示**：
    - 全 3 サービスの `Dockerfile` に `HF_HOME=/data/.cache/huggingface` を明示し、`backup_exclude`（`.cache`）と整合させ、コンテナ再作成時のキャッシュ残留・再ダウンロードを防ぐ。
 3. **STT 音声バッファ上限ガード**：
@@ -236,37 +232,22 @@ Proxmox / Docker 実稼働ログ（2026-12-29〜31、`haas-transcripts.jsonl` 95
 4. **`compose.yaml` の運用ガード**：
    - `logging`（`json-file`, `max-size: "10m"`, `max-file: "3"`）を追加して長期常駐時のログ肥大を防止。
 
-### 4.2 TTS 日本語処理の改善設計（Phase 2 で実装）
-
-```mermaid
-flowchart TD
-    Ev["Synthesize(text, voice)"] --> Norm["1. TTS 前処理層 (ON/OFF 可)<br/>・Markdown / URL / 絵文字の安全整形<br/>・HA 頻出未対応単位・時刻・負数(-0.3度)の保守的正規化"]
-    Norm --> Reload["2. custom_words.tsv ホットリロード<br/>(HotReloadFileList + chibi-yomi-words 3)<br/>漢字・3文字以下略語・アクセント核 ' 対応<br/>不正行は警告スキップ"]
-    Reload --> Split["3. 文分割: sentences(finished(text))"]
-    Split --> Loop["4. 文単位ストリーミングループ"]
-    Loop --> Yomi["chibi-yomi 読み生成<br/>(debug 時に Reading.tokens ログ出力)"]
-    Yomi --> Synth["chibi-tts 1文合成<br/>(speed / pitch_shift / pitch_range)"]
-    Synth --> Chunk["即座に AudioChunk 送出<br/>(+ 文間ポーズ ms 挿入)"]
-    Chunk -->|"次の文あり"| Loop
-    Chunk -->|"全完了 / NothingToSay 時無音"| End["AudioStop"]
-```
+### 4.2 TTS 日本語処理の改善設計（Phase 2 実装済み）
 
 #### 主要設計ポイント
 1. **`chibi-yomi-words 3` 正式対応 ＋ ホットリロード**：
-   - 上流 `chibi-yomi`（2026-12-24 追加）の `chibi-yomi-words 3` 形式と `add_word()` / `add_dictionary()` を活用。非英単語は漢字表記のままエンコーダに通して reading head 出力だけを差し替える上流機構により、アクセント精度を保ったまま部屋名・家電名・`JR`/`AI`/`IC`/`Windows 11`・アクセント核 `'` 指定が可能になる。
-   - `custom_words.tsv` は既存互換のヘッダなし形式（`表記<TAB>ヨミ`）を標準としつつ、先頭行 `chibi-yomi-words 3` 付きも自動受理する。不正行は警告ログを出してスキップし、サーバー起動・稼働を止めない。
-   - `scripts/sync_shared.py` の `TTS_MODULES` に `watchers.py` を追加し、`HotReloadFileList` で再起動不要の自動反映を実現する。
-2. **TTS 向け日本語前処理層（保守的ルール＋ON/OFF 可能）**：
-   - **LLM 出力耐性**：Markdown（`**強調**`, 見出し `#`, 箇条書き `- `, インラインコード, `[text](url)` / 生 URL）や絵文字を安全に整形・除去し、`NothingToSay` も確実に捕捉する。
-   - **HA 頻出表記の補助**：`chibi-yomi` 内蔵 `UNITS` に無い `hPa`, `℃`/`°C`, `%`, `W`/`kW`/`kWh`, `mm/h`, `HH:MM`, 負数記号（`-0.3度` → `マイナス0.3度`）等に限定して正規化する（モデルが得意な一般数値・英単語は壊さない）。
-3. **`Reading.tokens` のデバッグ可視化**：
-   - `debug: true` 時に `chibi-yomi` の出力 `tokens`（例：`キョ'ウワ/イイ/テ'ンキデスネ`）をログ出力し、読み誤り／アクセント誤り／音響の問題を即座に切り分けられるようにする。
+   - 上流 `chibi-yomi`（2026-12-24 追加）の `chibi-yomi-words 3` 形式と `Words.with_words()` を活用。起動時の標準 `words.tsv`（`base_words`）をスナップショット保持し、`HotReloadCustomWords` が `custom_words.tsv` の追加・編集・削除を検知したときだけ原子的に `reader.words` を再構築する。
+   - ヘッダなし形式（`表記<TAB>ヨミ`）と `chibi-yomi-words 3` ヘッダ付きの両方を自動受理。不正行は警告ログを出してスキップし、サーバーを止めない。
+2. **TTS 向け日本語前処理層（`wyoming-chibi-tts/tts_text.py`・`preprocess_text` で ON/OFF 可）**：
+   - **LLM 出力耐性**：Markdown（コードブロック、`**強調**`、見出し `#`、箇条書き、引用、表、`[text](url)` / 生 URL）や絵文字を安全に整形・除去し、空になった場合はモデル呼び出しを省略して即無音フォールバック。
+   - **HA 頻出表記の外科的補助**：実測で読み落ちが確定した負数記号（`-0.3度` → `マイナス0.3度`、日付 `2026-12-31` や範囲 `10-20` や `GPIO-12` は除外）、`chibi-yomi` 内蔵 `UNITS` に無い `℃`/`°C`・`%`・`hPa`・`kWh`/`kW`/`W`・`mm/h`・`km/h`・`m/s`・`ppm`/`ppb`・`dB`・`μg/m3`、および時刻 `HH:MM(:SS)` に限定して正規化する。
+3. **永続 JSONL 発話ログ ＆ `Reading.tokens` 可視化**：
+   - `shared/wyoming_ja_common/transcript_logger.py` を `RotatingJsonlLogger` 基盤へ汎用化し、`TtsUtteranceJsonlLogger` を追加（`log_utterances` / `log_utterances_max_kb` / `log_readings`）。コンテナ再起動後も `/logs/chibi-utterances.jsonl`（HAOS: `/share/chibi-tts/utterances.jsonl`）に `raw`・`cleaned`・`sentences`・`audio_sec`・`ttfa_ms`・`total_ms`・`status`・任意で `readings`（`Reading.tokens`）を永続保存。
 4. **文単位ストリーミング配信（TTFA 短縮）＋ 文間ポーズ制御**：
-   - `sentences(finished(text))` で分割し、1 文合成ごとに即 `AudioChunk` を送出。文間ポーズ（ms）を設定可能にする。
-   - **トレードオフ対策**：全文一括ピーク正規化（`limit_peak`）の代わりに文単位のソフトリミット／固定ヘッドルームで文間の音量差を抑える。
+   - `sentences(finished(text))` で分割し、`yomi.read()` → `model_input()` → `utterance()` を 1 文ずつ実行して即 `AudioChunk` 送出。文間ポーズ（`sentence_pause_ms`、既定 120 ms）と文単位のピーク制限（`PEAK_LIMIT=0.99`、超過時のみ減衰）で自然な音量バランスを保つ。
 5. **ネイティブ韻律パラメータ ＆ 話者動的化**：
-   - `chibi_tts.infer.speak()` が持つ `pitch_range`（抑揚幅）と `pitch_shift`（高さ）をオプション露出。
-   - `VOICES` のハードコードを廃止し `model.config.voices` から動的取得する（将来の `add-voice` カスタム話者対応の下地）。
+   - `pitch_range`（抑揚幅 `0.0〜3.0`）と `pitch_shift`（対数 F0 シフト `-0.5〜0.5`）をオプション露出。
+   - `resolve_available_voices(model)` で `model.config.voices` から動的取得する。
 
 ---
 
@@ -289,8 +270,8 @@ AI に実装を任せ、人間の目が行き届きにくい前提で品質を�
 | 環境 | アーキテクチャ / 形態 | 役割 |
 | :--- | :--- | :--- |
 | **Proxmox（x86-64）** | `amd64` / Docker Compose | **主戦場のテスト＆品質ラボ**（`unittest`、3 サービス同時起動、`eval_local.py` による往復比較・ベースライン計測） |
-| **Orange Pi 5（RK3588）** | `aarch64` / Docker Compose | **ARM64 ビルド＆実測検証**（ARM64 wheel、`speech.cpp` `GGML_NATIVE=ON` ビルド、実測レイテンシ確認） |
-| **Raspberry Pi（HAOS）** | `aarch64` / HAOS アドオン | **最終受け入れ・本番運用**（上記 2 環境を通過した変更のみ反映し、`options.json`・`/share/`・Supervisor Discovery・`homeassistant_api` を確認） |
+| **Orange Pi 5（RK3588）** | `aarch64` / Docker Compose | **ARM64 本番稼働＆実測検証**（ARM64 wheel、`speech.cpp` `GGML_NATIVE=ON` ビルド、実測レイテンシ確認） |
+| **Raspberry Pi（HAOS）** | `aarch64` / HAOS アドオン | **HAOS 受け入れ検証**（上記 2 環境を通過した変更を反映し、`options.json`・`/share/`・Supervisor Discovery・`homeassistant_api` を確認） |
 
 ### 5.3 ローカル手動確認 → 段階的自動化への移行設計
 - **Phase 1（ローカル手動＋人の目・耳で確認）**：`eval_local.py` は終了コードと JSON/Markdown レポートを出力する設計にしておき、まず人が 2〜3 分で差分と WAV を確認しながら妥当な基準値を掴む。
@@ -317,6 +298,6 @@ AI に実装を任せ、人間の目が行き届きにくい前提で品質を�
 | フェーズ | 主な内容 | 受け入れ基準（DoD） | ステータス |
 | :--- | :--- | :--- | :---: |
 | **Phase 0**<br>設計・引き継ぎ基盤 | `AGENTS.md`、`docs/DESIGN.md`（本書）、`.gitignore` 拡充（`dic/`, `eval_out/`, `eval_wavs/`） | コード無変更でドキュメントと現実のソースが一致し、別の AI が迷わず引き継げること | **完了（PR #3）** |
-| **Phase 1**<br>品質テスト基盤 ＋ ローカル評価 ＋ 運用ガード | モデル不要テスト大幅拡充（設定コントラクト・STT 誤爆ガード・ファジー・HA 同期・各 `server.py`・TTS `NothingToSay` 修正）、`scripts/eval_local.py`、上流 SHA ピン留め・`HF_HOME`・STT バッファ上限・`compose.yaml` ログ設定 | `unittest` 全通過（スキップ内訳明示）、Proxmox / Orange Pi 5 で `eval_local.py` によるベースライン JSON・WAV 取得完了 | **進行中（Phase 1 PR）** |
-| **Phase 2**<br>TTS 日本語処理強化 | `chibi-yomi-words 3`＋ホットリロード、HA/LLM 向け前処理層、`Reading.tokens` ログ、文単位ストリーミング＋文間ポーズ、`pitch_range`/`pitch_shift`・話者動的化、TTS ユニット＆`chibi-yomi` 回帰テスト | Phase 1 ベースラインとの比較で TTFA 短縮・略語/固有名詞/負数読み改善・デグレゼロをローカル確認 | 未着手 |
+| **Phase 1**<br>品質テスト基盤 ＋ ローカル評価 ＋ 運用ガード | モデル不要テスト大幅拡充（設定コントラクト・STT 誤爆ガード・ファジー・HA 同期・各 `server.py`・TTS `NothingToSay` 修正）、`scripts/eval_local.py`、上流 SHA ピン留め・`HF_HOME`・STT バッファ上限・`compose.yaml` ログ設定 | `unittest` 全 46 件 PASS（Proxmox `REQUIRE_FULL_TESTS=1`）、3 コンテナ全ビルド＆`healthy`、`eval_local.py` ベースライン取得完了 | **完了（PR #4）** |
+| **Phase 2**<br>TTS 日本語処理強化 ＋ 永続 JSONL ログ | `chibi-yomi-words 3`＋ホットリロード、HA/LLM 向け外科的前処理層、永続 JSONL ログ（`chibi-utterances.jsonl`）＆ `Reading.tokens`、文単位ストリーミング＋文間ポーズ、`pitch_range`/`pitch_shift`・話者動的化、TTS ユニット＆`chibi-yomi` 回帰テスト、ドキュメント最新化 | Phase 1 ベースラインとの比較で `-0.3度` 修正・長文 TTFA 短縮・デグレゼロを Proxmox ＆ Orange Pi 5 でローカル確認 | **実装完了（実機検証待ち）** |
 | **Phase 3**<br>段階的自動化 | GitHub Actions 軽量 CI（`.github/workflows/ci.yml`）、必要に応じて自宅 Pull 型自動検証 | PR ごとに軽量テスト・コントラクト検証・`ruff` が自動実行されること | 未着手 |

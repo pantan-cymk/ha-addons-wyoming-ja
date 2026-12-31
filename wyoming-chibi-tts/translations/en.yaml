@@ -7,6 +7,38 @@ configuration:
     name: Speech speed
     description: >-
       Speech rate multiplier (0.5 to 2.0, default 1.0). Values around 1.05-1.15 give a brisk response.
+  pitch_range:
+    name: Pitch range (expressiveness)
+    description: >-
+      Scales pitch movement around each utterance's mean (0.0 to 3.0, default 1.0). Higher values increase intonation width.
+  pitch_shift:
+    name: Pitch shift
+    description: >-
+      Log-F0 pitch offset (-0.5 to 0.5, default 0.0). Around 0.058 corresponds to one semitone.
+  preprocess_text:
+    name: TTS text preprocessing
+    description: >-
+      Clean Markdown/URLs/emoji and normalize negative numbers (-0.3度 -> マイナス0.3度), HA units (℃, %, hPa, kWh, W), and HH:MM clock times before reading.
+  stream_sentences:
+    name: Sentence-level streaming
+    description: >-
+      Synthesize and stream audio one sentence at a time to reduce time-to-first-audio (TTFA) on long responses.
+  sentence_pause_ms:
+    name: Inter-sentence pause (ms)
+    description: >-
+      Silence duration inserted between sentences when sentence-level streaming is enabled (0 to 1000 ms, default 120).
+  log_utterances:
+    name: Persist utterance log (JSONL)
+    description: >-
+      Append synthesis history (raw/cleaned text, timing, duration) to /share/chibi-tts/utterances.jsonl with size-based rotation.
+  log_utterances_max_kb:
+    name: Utterance log rotation limit (KB)
+    description: >-
+      Maximum file size in KB before rotating utterances.jsonl to utterances.jsonl.1 (64 to 102400, default 1024).
+  log_readings:
+    name: Log chibi-yomi Reading.tokens
+    description: >-
+      Output chibi-yomi's kana and accent marks (Reading.tokens) to logs and JSONL utterance entries for pronunciation debugging.
   threads:
     name: CPU threads
     description: >-

@@ -269,16 +269,45 @@ def resolve_stt_paths(
     )
 
 
+@dataclass(frozen=True)
+class TtsPaths:
+    custom_words_path: Path
+    utterances_log_path: Path
+
+
+def resolve_tts_paths(
+    mode: str,
+    env: Mapping[str, str] | None = None,
+) -> TtsPaths:
+    """Resolve custom_words.tsv and utterances JSONL log paths for wyoming-chibi-tts."""
+    environ = os.environ if env is None else env
+    words_override = environ.get("CUSTOM_WORDS_FILE", "").strip()
+    log_override = environ.get("UTTERANCES_LOG_FILE", "").strip()
+
+    if mode == "ha_addon":
+        custom_words = Path(words_override) if words_override else Path("/share/chibi-tts/custom_words.tsv")
+        log_dir_raw = environ.get("LOG_DIR", "").strip()
+        default_log = (
+            Path(log_dir_raw) / "utterances.jsonl"
+            if log_dir_raw
+            else Path("/share/chibi-tts/utterances.jsonl")
+        )
+        return TtsPaths(
+            custom_words_path=custom_words,
+            utterances_log_path=Path(log_override) if log_override else default_log,
+        )
+
+    dic_dir = Path(environ.get("DIC_DIR", "").strip() or "/dic")
+    log_dir = Path(environ.get("LOG_DIR", "").strip() or "/logs")
+    return TtsPaths(
+        custom_words_path=Path(words_override) if words_override else (dic_dir / "custom_words.tsv"),
+        utterances_log_path=Path(log_override) if log_override else (log_dir / "chibi-utterances.jsonl"),
+    )
+
+
 def resolve_tts_custom_words_path(
     mode: str,
     env: Mapping[str, str] | None = None,
 ) -> Path:
     """Resolve custom_words.tsv path for wyoming-chibi-tts."""
-    environ = os.environ if env is None else env
-    override = environ.get("CUSTOM_WORDS_FILE", "").strip()
-    if override:
-        return Path(override)
-    if mode == "ha_addon":
-        return Path("/share/chibi-tts/custom_words.tsv")
-    dic_dir = Path(environ.get("DIC_DIR", "").strip() or "/dic")
-    return dic_dir / "custom_words.tsv"
+    return resolve_tts_paths(mode, env=env).custom_words_path

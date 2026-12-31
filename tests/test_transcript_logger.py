@@ -17,7 +17,6 @@ class TestTranscriptLogger(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "transcripts.jsonl"
             logger = TranscriptJsonlLogger(log_path, enabled=True, max_kb=64)
-            # Fill just past 64 KB to trigger 1-generation rotation
             long_text = "あ" * 1000
             for i in range(30):
                 logger.record(
@@ -49,6 +48,23 @@ class TestTranscriptLogger(unittest.TestCase):
                 infer_ms=10.0,
             )
             self.assertFalse(log_path.exists())
+
+    def test_fail_open_on_unwritable_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # Point path directly at an existing directory so open(..., "ab") raises IsADirectoryError (OSError)
+            dir_as_file = Path(tmp) / "as_dir"
+            dir_as_file.mkdir()
+            logger = TranscriptJsonlLogger(dir_as_file, enabled=True)
+            # Must not raise
+            logger.record(
+                model="m",
+                raw="テスト",
+                cleaned="テスト",
+                audio_sec=1.0,
+                trimmed_sec=0.8,
+                infer_ms=50.0,
+            )
+            self.assertTrue(logger._warned_error)
 
 
 if __name__ == "__main__":

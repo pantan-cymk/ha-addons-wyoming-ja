@@ -48,6 +48,7 @@ from wyoming.ping import Ping, Pong
 from wyoming.server import AsyncEventHandler, AsyncServer
 
 from wyoming_ja_common.audio import (
+    compute_max_audio_bytes,
     float32_to_wav_bytes,
     pcm_to_16k_mono_float32,
     trim_and_pad_audio,
@@ -487,6 +488,15 @@ class HaasSttEventHandler(AsyncEventHandler):
         self._audio_rate = SAMPLE_RATE
         self._audio_width = 2
         self._audio_channels = 1
+        self._audio_truncated = False
+        self._max_audio_bytes_override: int | None = None
+
+    def _max_audio_bytes(self) -> int:
+        if self._max_audio_bytes_override is not None:
+            return self._max_audio_bytes_override
+        return compute_max_audio_bytes(
+            self._audio_rate, self._audio_width, self._audio_channels
+        )
 
     async def handle_event(self, event: Event) -> bool:
         if Describe.is_type(event.type):
@@ -500,6 +510,7 @@ class HaasSttEventHandler(AsyncEventHandler):
 
         if Transcribe.is_type(event.type):
             self._audio_buf.clear()
+            self._audio_truncated = False
             return True
 
         if AudioStart.is_type(event.type):
@@ -508,6 +519,7 @@ class HaasSttEventHandler(AsyncEventHandler):
             self._audio_width = start.width
             self._audio_channels = start.channels
             self._audio_buf.clear()
+            self._audio_truncated = False
             return True
 
         if AudioChunk.is_type(event.type):
@@ -516,7 +528,25 @@ class HaasSttEventHandler(AsyncEventHandler):
                 self._audio_rate = chunk.rate
                 self._audio_width = chunk.width
                 self._audio_channels = chunk.channels
-            self._audio_buf.extend(chunk.audio)
+            max_bytes = self._max_audio_bytes()
+            remaining = max_bytes - len(self._audio_buf)
+            if remaining > 0:
+                if len(chunk.audio) <= remaining:
+                    self._audio_buf.extend(chunk.audio)
+                else:
+                    self._audio_buf.extend(chunk.audio[:remaining])
+                    if not self._audio_truncated:
+                        _LOGGER.warning(
+                            "Audio buffer reached limit (%d bytes); truncating excess audio",
+                            max_bytes,
+                        )
+                        self._audio_truncated = True
+            elif not self._audio_truncated:
+                _LOGGER.warning(
+                    "Audio buffer reached limit (%d bytes); ignoring excess audio",
+                    max_bytes,
+                )
+                self._audio_truncated = True
             return True
 
         if AudioStop.is_type(event.type):
@@ -525,6 +555,7 @@ class HaasSttEventHandler(AsyncEventHandler):
             width = self._audio_width
             channels = self._audio_channels
             self._audio_buf.clear()
+            self._audio_truncated = False
 
             log_payload: dict[str, Any] | None = None
             try:

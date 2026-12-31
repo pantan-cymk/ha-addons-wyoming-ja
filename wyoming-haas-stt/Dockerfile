@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 FROM python:3.12-slim AS builder
 
-ARG SPEECH_CPP_REF=main
+# 実機ビルド・稼働確認済みコミット (2026-12-27 / speech.cpp 0.20.3) に既定固定。更新時は --build-arg SPEECH_CPP_REF=... で上書き可
+ARG SPEECH_CPP_REF=94dd8f5fa0d622f88068a090306c3a88553d2dce
 ARG GGML_NATIVE=ON
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -38,7 +39,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     OMP_WAIT_POLICY=PASSIVE \
-    SPEECH_NO_UPDATE_CHECK=1
+    SPEECH_NO_UPDATE_CHECK=1 \
+    HF_HOME=/data/.cache/huggingface
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

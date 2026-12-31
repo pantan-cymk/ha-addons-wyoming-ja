@@ -39,6 +39,7 @@ from wyoming.server import AsyncEventHandler, AsyncServer
 from wyoming.tts import Synthesize
 
 import chibi_yomi
+from chibi_tts import infer as chibi_infer
 from chibi_tts.infer import load as load_tts_model
 from chibi_tts.infer import speak as speak_tts
 from chibi_tts.text import reader as load_yomi_reader
@@ -62,7 +63,14 @@ SAMPLE_WIDTH = 2  # 16-bit signed PCM
 CHANNELS = 1
 CHUNK_BYTES = 4096  # 2048 samples per chunk
 
-_NOTHING_TO_READ = getattr(chibi_yomi, "NothingToRead", ())
+_EMPTY_SPEECH_ERRORS: tuple[type[BaseException], ...] = tuple(
+    err
+    for err in (
+        getattr(chibi_yomi, "NothingToRead", None),
+        getattr(chibi_infer, "NothingToSay", None),
+    )
+    if isinstance(err, type) and issubclass(err, BaseException)
+)
 
 DEFAULT_OPTIONS: dict[str, Any] = {
     "default_voice": "mio",
@@ -250,8 +258,8 @@ def synthesize_pcm(
     try:
         with torch.inference_mode():
             wave, _ = speak_tts(model, yomi, cleaned, voice, **kwargs)
-    except _NOTHING_TO_READ:
-        _LOGGER.debug("Nothing to read for input: %r", cleaned)
+    except _EMPTY_SPEECH_ERRORS:
+        _LOGGER.debug("Nothing to read/say for input: %r", cleaned)
         return b"", (time.monotonic() - t0) * 1000.0
 
     if hasattr(wave, "detach"):

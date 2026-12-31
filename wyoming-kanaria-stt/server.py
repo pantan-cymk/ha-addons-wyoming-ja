@@ -46,7 +46,11 @@ from wyoming.info import AsrModel, AsrProgram, Attribution, Describe, Info
 from wyoming.ping import Ping, Pong
 from wyoming.server import AsyncEventHandler, AsyncServer
 
-from wyoming_ja_common.audio import pcm_to_16k_mono_float32, trim_and_pad_audio
+from wyoming_ja_common.audio import (
+    compute_max_audio_bytes,
+    pcm_to_16k_mono_float32,
+    trim_and_pad_audio,
+)
 from wyoming_ja_common.discovery import register_supervisor_discovery
 from wyoming_ja_common.ha_sync import HaEntitySyncManager
 from wyoming_ja_common.runtime import (
@@ -578,6 +582,13 @@ class KanariaSttEventHandler(AsyncEventHandler):
         self._rate = TARGET_RATE
         self._width = TARGET_WIDTH
         self._channels = TARGET_CHANNELS
+        self._audio_truncated = False
+        self._max_audio_bytes_override: int | None = None
+
+    def _max_audio_bytes(self) -> int:
+        if self._max_audio_bytes_override is not None:
+            return self._max_audio_bytes_override
+        return compute_max_audio_bytes(self._rate, self._width, self._channels)
 
     async def handle_event(self, event: Event) -> bool:
         if Describe.is_type(event.type):
@@ -591,11 +602,13 @@ class KanariaSttEventHandler(AsyncEventHandler):
 
         if Transcribe.is_type(event.type):
             self._audio.clear()
+            self._audio_truncated = False
             return True
 
         if AudioStart.is_type(event.type):
             start = AudioStart.from_event(event)
             self._audio.clear()
+            self._audio_truncated = False
             self._rate = start.rate
             self._width = start.width
             self._channels = start.channels
@@ -607,7 +620,25 @@ class KanariaSttEventHandler(AsyncEventHandler):
                 self._rate = chunk.rate
                 self._width = chunk.width
                 self._channels = chunk.channels
-            self._audio.extend(chunk.audio)
+            max_bytes = self._max_audio_bytes()
+            remaining = max_bytes - len(self._audio)
+            if remaining > 0:
+                if len(chunk.audio) <= remaining:
+                    self._audio.extend(chunk.audio)
+                else:
+                    self._audio.extend(chunk.audio[:remaining])
+                    if not self._audio_truncated:
+                        _LOGGER.warning(
+                            "Audio buffer reached limit (%d bytes); truncating excess audio",
+                            max_bytes,
+                        )
+                        self._audio_truncated = True
+            elif not self._audio_truncated:
+                _LOGGER.warning(
+                    "Audio buffer reached limit (%d bytes); ignoring excess audio",
+                    max_bytes,
+                )
+                self._audio_truncated = True
             return True
 
         if AudioStop.is_type(event.type):
@@ -616,6 +647,7 @@ class KanariaSttEventHandler(AsyncEventHandler):
             width = self._width
             channels = self._channels
             self._audio.clear()
+            self._audio_truncated = False
 
             log_payload: dict[str, Any] | None = None
             try:

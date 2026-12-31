@@ -7,6 +7,25 @@ import wave
 
 import numpy as np
 
+DEFAULT_MAX_AUDIO_SECONDS = 60
+HARD_MAX_AUDIO_BYTES = 16 * 1024 * 1024  # 16 MiB hard ceiling
+
+
+def compute_max_audio_bytes(
+    rate: int,
+    width: int,
+    channels: int,
+    *,
+    max_seconds: int = DEFAULT_MAX_AUDIO_SECONDS,
+    hard_cap_bytes: int = HARD_MAX_AUDIO_BYTES,
+) -> int:
+    """Compute bounded maximum PCM buffer size for a single STT utterance."""
+    safe_rate = max(8000, min(192000, int(rate) if rate else 16000))
+    safe_width = max(1, min(4, int(width) if width else 2))
+    safe_channels = max(1, min(8, int(channels) if channels else 1))
+    safe_sec = max(1, int(max_seconds))
+    return min(hard_cap_bytes, safe_rate * safe_width * safe_channels * safe_sec)
+
 
 def pcm_to_16k_mono_float32(
     pcm_bytes: bytes,
